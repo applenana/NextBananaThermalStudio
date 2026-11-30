@@ -129,6 +129,17 @@ class UsbBridge implements RawUsbTransport {
       final wake = _wake = Completer<void>();
       try {
         await wake.future.timeout(remaining);
+      } on TimeoutException {
+        // A raw IN read is allowed to time out without a reply arriving on
+        // UART (for example while the module is busy finishing a USB
+        // transfer).  The firmware consumes that read sequence and keeps the
+        // IN endpoint owned for a later request.  Treat the missing reply as
+        // the protocol's retryable READ_TIMEOUT instead of poisoning the
+        // bridge with Dart's generic "Future not completed" timeout.
+        if (api == 'UsbBulkRead' && !recovery) {
+          throw UsbBridgeException('READ_TIMEOUT');
+        }
+        rethrow;
       } finally {
         if (identical(_wake, wake)) _wake = null;
       }
@@ -184,6 +195,7 @@ class UsbBridge implements RawUsbTransport {
     final seq = sequence;
     final api = payload == null ? 'UsbBulkRead' : 'UsbBulkWrite';
     final timeout = Duration(milliseconds: timeoutMs) + replyMargin;
+    var sequenceConsumed = false;
     try {
       await _send(
         '$api $sessionId $seq $length ${payload == null ? '' : '${crcHex(payload)} '}$timeoutMs',
@@ -197,6 +209,7 @@ class UsbBridge implements RawUsbTransport {
       if (reply.header['status'] == 'OK' ||
           {'READ_TIMEOUT', 'WRITE_UNCERTAIN', 'USB_ERROR'}.contains(code)) {
         sequence++;
+        sequenceConsumed = true;
       }
       if (reply.header['ok'] != true) throw UsbBridgeException(code);
       if (reply.header['status'] != 'OK' || reply.binary.length > length) {
@@ -204,6 +217,15 @@ class UsbBridge implements RawUsbTransport {
       }
       return reply.binary;
     } catch (e) {
+      // If the UART reply itself was delayed past the host-side margin, the
+      // firmware has still consumed an IN request.  Advance the local
+      // sequence exactly once so the next read is accepted and can consume a
+      // late response for the same session without entering a dead state.
+      if (e is UsbBridgeException &&
+          e.code == 'READ_TIMEOUT' &&
+          !sequenceConsumed) {
+        sequence++;
+      }
       if (e is! UsbBridgeException ||
           !{'READ_TIMEOUT', 'CRC_ERROR', 'BUSY'}.contains(e.code)) {
         _failure = e;

@@ -119,6 +119,33 @@ void main() {
   );
 
   test(
+    'a missing IN reply becomes a retryable READ_TIMEOUT and advances sequence',
+    () async {
+      final wire = Wire();
+      addTearDown(wire.bridge.close);
+      await wire.begin();
+      wire.handler = (_) async {};
+      await expectLater(
+        wire.bridge.bulkRead(1, timeoutMs: 1),
+        throwsA(
+          isA<UsbBridgeException>().having(
+            (e) => e.code,
+            'code',
+            'READ_TIMEOUT',
+          ),
+        ),
+      );
+      expect(wire.bridge.sequence, 1);
+      expect(wire.bridge.ready, true);
+
+      wire.handler = (_) async =>
+          wire.reply('UsbBulkRead', seq: 1, binary: [7]);
+      expect(await wire.bridge.bulkRead(1, timeoutMs: 1), [7]);
+      expect(wire.bridge.sequence, 2);
+    },
+  );
+
+  test(
     'old firmware rejection can release ownership without sending raw USB commands',
     () async {
       final wire = Wire();
