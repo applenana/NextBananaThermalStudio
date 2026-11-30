@@ -109,10 +109,14 @@ class StarThermalController extends ChangeNotifier {
       latestY16 = null;
       fps = 0;
       final root = await starthermalDirectory();
+      final historyDirectory = Directory(
+        '${root.path}/calibration/${deviceCacheKey(serial)}',
+      );
       final session = calibration = StarThermalCalibration(
         usb: transport,
+        historyDirectory: historyDirectory,
         directory: Directory(
-          '${root.path}/calibration/${deviceCacheKey(serial)}/${DateTime.now().microsecondsSinceEpoch}',
+          '${historyDirectory.path}/${DateTime.now().microsecondsSinceEpoch}',
         ),
         serial: serial,
         baud: client.baud,

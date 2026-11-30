@@ -22,6 +22,7 @@ class StarThermalBadPixelEditor extends StatefulWidget {
     required this.onSelection,
     required this.onWrite,
     required this.onClearExisting,
+    required this.onRestoreHistory,
   });
   final bool editable, ignoreExisting, responseCheck;
   final double previewHeight;
@@ -32,6 +33,7 @@ class StarThermalBadPixelEditor extends StatefulWidget {
   final ValueChanged<bool> onIgnoreExisting, onResponseCheck;
   final ValueChanged<Set<int>> onSelection;
   final VoidCallback onDetect, onWrite, onClearExisting;
+  final VoidCallback onRestoreHistory;
 
   @override
   State<StarThermalBadPixelEditor> createState() => _BadPixelEditorState();
@@ -97,6 +99,11 @@ class _BadPixelEditorState extends State<StarThermalBadPixelEditor> {
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  OutlinedButton.icon(
+                    onPressed: widget.editable ? widget.onRestoreHistory : null,
+                    icon: const Icon(Icons.history_rounded),
+                    label: const Text('历史备份与恢复'),
+                  ),
                   FilledButton.tonalIcon(
                     onPressed: widget.editable ? widget.onDetect : null,
                     icon: const Icon(Icons.center_focus_strong_rounded),

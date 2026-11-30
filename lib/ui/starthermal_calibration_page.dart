@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import '../starthermal/calibration_math.dart';
 import '../starthermal/calibration_service.dart';
+import '../starthermal/nuc_preview.dart';
 import '../starthermal/controller.dart';
 import 'starthermal_nuc_editor.dart';
 import 'starthermal_bad_pixel_editor.dart';
@@ -31,6 +34,8 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
   StarThermalCalibration? _service;
   NucReference? _low, _high;
   List<int>? _gains;
+  final _preview = ValueNotifier<NucPreviewFrame?>(null);
+  bool _previewActive = false, _previewStopping = false;
   BadPixelDetection? _detection;
   final Set<int> _selected = {};
   final _scroll = ScrollController();
@@ -41,10 +46,13 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
   BuildContext? _confirmationContext;
   Object? _existingBaseline;
   Set<int> _existingPoints = {};
-  int _map = 0;
+  final Set<int> _selectedMaps = {0};
   String _message = '准备完成后开始，系统将先读取并保存模组备份', _error = '';
   double? _progress;
   String? _backupPath;
+  int? _deviceFpaCentiC;
+  DateTime? _deviceFpaReadAt;
+  String _anomalyBodyTemperatureC = '';
   bool get _nuc => widget.mode == StarCalibrationMode.nuc;
   bool get _editable =>
       !_busy &&
@@ -53,7 +61,8 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
       _ownsSession &&
       _service != null &&
       widget.device.bridge?.ready == true &&
-      !_service!.writeUnverified;
+      !_service!.writeUnverified &&
+      !_service!.previewRecoveryRequired;
 
   @override
   void initState() {
@@ -66,6 +75,10 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
       throw StateError('设备已断开，请返回设置重新连接');
     }
     if (widget.device.busy) throw StateError('设备已有其他操作，请稍后开始');
+    final parameters = widget.device.contextSnapshot?['parameters'];
+    final fpa = parameters is Map ? parameters['fpa_centi_c'] : null;
+    _deviceFpaCentiC = fpa is int ? fpa : null;
+    _deviceFpaReadAt = widget.device.parametersAcquiredAt;
     _ownsSession = true;
     _message = '正在暂停热像并建立校准会话';
     _service = await widget.device.beginCalibration(_onProgress);
@@ -92,6 +105,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
   }
 
   Future<void> _run(Future<void> Function() action) async {
+    if (_busy || _closing) return;
     setState(() {
       _busy = true;
       _error = '';
@@ -177,7 +191,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
                 scrollable: true,
                 title: const Text('确认写入模组校准数据'),
                 content: Text(
-                  '$details\n\n将保存备份、写入并回读核验。请保持供电，等待完成。\n备份目录：${_service!.directory.path}',
+                  '$details\n\n将先保存并校验原始数据与事务清单，再写入并回读核验。请保持供电，等待完成。\n备份目录：${_service!.directory.path}\n每笔写入恢复包：${_service!.directory.path}${Platform.pathSeparator}recovery',
                 ),
                 actions: [
                   TextButton(
@@ -199,30 +213,201 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
   }
 
   Future<void> _writeNuc() async {
+    final maps = _selectedMaps.toList()..sort();
+    if (maps.isEmpty) return;
+    final anomalyTemperature = _anomalyBodyTemperatureC.trim();
+    if (anomalyTemperature.isNotEmpty &&
+        double.tryParse(anomalyTemperature) == null) {
+      setState(() => _error = '请输入有效的异常机身温度，或清空该字段');
+      return;
+    }
     if (!await _confirm(
-      '替换第 $_map 张 K 图的有效区（120×90）。该图原有坏点标记也将被替换；其他图及前两行保持原值。',
+      '将更新 ${maps.map((i) => 'K 图 $i').join('、')} 的有效区（120×90）。每张图原有坏点标记也会被替换；其他图及前两行保持原值。写入前会逐张备份并校验原始数据，事务清单和完整 K 区备份保存在本地。',
     )) {
       return;
     }
     if (!_editable) return;
     await _run(() async {
       final service = _service!;
-      final desired = replaceGainMap(
-        service.baseline!,
-        service.mapCount,
-        _map,
-        _gains!,
-      );
+      var desired = Uint8List.fromList(service.baseline!);
+      for (final map in maps) {
+        desired = replaceGainMap(desired, service.mapCount, map, _gains!);
+      }
       await service.saveReport('nuc-gains', {
-        'map': _map,
+        'maps': maps,
         'gains': _gains,
         'lowMean': _low!.average,
         'highMean': _high!.average,
+        'deviceFpaCentiC': _deviceFpaCentiC,
+        'deviceFpaReadAt': _deviceFpaReadAt?.toUtc().toIso8601String(),
+        'anomalyBodyTemperatureC': anomalyTemperature.isEmpty
+            ? null
+            : double.parse(anomalyTemperature),
       });
-      await service.writeVerified(desired, 'nuc-map-$_map');
+      await service.writeVerified(
+        desired,
+        'nuc-maps-${maps.join('-')}',
+        recoveryMetadata: {
+          'selectedMaps': maps,
+          'deviceFpaCentiC': _deviceFpaCentiC,
+          'deviceFpaReadAt': _deviceFpaReadAt?.toUtc().toIso8601String(),
+          'anomalyBodyTemperatureC': anomalyTemperature.isEmpty
+              ? null
+              : double.parse(anomalyTemperature),
+        },
+      );
       _gains = null;
+      _preview.value = null;
     });
   }
+
+  Future<void> _restoreHistoricalBackup() async {
+    if (!_editable) return;
+    await _run(() async {
+      final service = _service!;
+      final entries = await service.listHistoricalBackups();
+      if (!mounted) return;
+      CalibrationBackupEntry? initial;
+      for (final entry in entries) {
+        if (entry.restorable) {
+          initial = entry;
+          break;
+        }
+      }
+      final selected = await showDialog<CalibrationBackupEntry>(
+        context: context,
+        builder: (dialogContext) {
+          var chosen = initial;
+          final maxHeight = MediaQuery.sizeOf(dialogContext).height * .62;
+          return StatefulBuilder(
+            builder: (context, setDialogState) => AlertDialog(
+              scrollable: true,
+              title: const Text('历史 K 区备份'),
+              content: SizedBox(
+                width: 720,
+                child: entries.isEmpty
+                    ? const Text('未找到本设备的历史完整 K 区备份。')
+                    : ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: maxHeight),
+                        child: RadioGroup<CalibrationBackupEntry>(
+                          groupValue: chosen,
+                          onChanged: (value) =>
+                              setDialogState(() => chosen = value),
+                          child: ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: entries.length,
+                            itemBuilder: (context, index) {
+                              final entry = entries[index];
+                              return RadioListTile<CalibrationBackupEntry>(
+                                value: entry,
+                                enabled: entry.restorable,
+                                title: Text(
+                                  '${_formatHistoryTime(entry.savedAt)} · ${_backupOperationLabel(entry.operation)}',
+                                ),
+                                subtitle: Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '状态：${_backupStateLabel(entry.state)} · '
+                                        '${entry.mapCount ?? '?'} 张 K 图 · '
+                                        '${entry.bytes} 字节',
+                                      ),
+                                      Text(
+                                        '文件修改：${_formatHistoryTime(entry.modifiedAt)}',
+                                      ),
+                                      SelectableText(entry.path),
+                                      if (!entry.restorable)
+                                        Text(
+                                          '不可恢复：${entry.unavailableReason}',
+                                          style: TextStyle(
+                                            color: Theme.of(
+                                              context,
+                                            ).colorScheme.error,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                isThreeLine: true,
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('取消'),
+                ),
+                FilledButton.icon(
+                  onPressed: chosen?.restorable == true
+                      ? () => Navigator.pop(dialogContext, chosen)
+                      : null,
+                  icon: const Icon(Icons.restore_rounded),
+                  label: const Text('选择此备份'),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+      if (selected == null || !mounted) return;
+      if (!await _confirm(
+        '将恢复 ${_formatHistoryTime(selected.savedAt)} 保存的完整 K 区备份。\n\n'
+        '操作：${_backupOperationLabel(selected.operation)}\n'
+        '文件：${selected.path}\n\n'
+        '恢复前会重新核对设备身份与当前 K 区，并为当前数据创建新的本地恢复包；写入后完整回读校验。',
+      )) {
+        return;
+      }
+      final restored = await service.restoreHistoricalBackup(selected);
+      if (restored) {
+        if (_nuc) {
+          _low = null;
+          _high = null;
+          _gains = null;
+          _preview.value = null;
+        } else {
+          _detection = null;
+          _selected.clear();
+          _existingBaseline = null;
+        }
+        _message = '历史 K 区备份已恢复并通过完整回读校验';
+      } else {
+        _message = '所选备份与设备当前 K 区一致，无需写入';
+      }
+    });
+  }
+
+  static String _formatHistoryTime(DateTime value) {
+    final local = value.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+  }
+
+  static String _backupOperationLabel(String value) {
+    if (value == 'initial-backup') return '校准会话原始备份';
+    if (value == 'restore-historical-backup') return '历史备份恢复前快照';
+    if (value.startsWith('nuc-maps')) return 'NUC K 图写入前';
+    if (value == 'mark-bad-pixels') return '坏点标记写入前';
+    if (value == 'clear-bad-pixels') return '清除坏点标记前';
+    return value;
+  }
+
+  static String _backupStateLabel(String value) => switch (value) {
+    'backup' => '完整原始备份',
+    'prepared' => '写入前事务备份',
+    'verified' => '事务已核验',
+    'rolled-back' || 'rolledBack' => '已回滚并核验',
+    'unverified' => '事务结果未核验',
+    'legacy' => '旧版事务备份',
+    _ => value,
+  };
 
   Future<void> _writeBad({bool clear = false}) async {
     if (!await _confirm(
@@ -253,6 +438,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
 
   Future<void> _captureReference(bool high) => _run(() async {
     _gains = null;
+    _preview.value = null;
     if (high) {
       _high = null;
       _high = await _service!.captureReference('high-reference');
@@ -261,6 +447,45 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
       _low = await _service!.captureReference('low-reference');
     }
   });
+
+  Future<void> _startPreview() async {
+    if (!_editable || _gains == null) return;
+    setState(() {
+      _previewActive = true;
+      _previewStopping = false;
+      _preview.value = null;
+    });
+    await _run(() async {
+      try {
+        await _service!.previewNuc(
+          gains: _gains!,
+          settings: _low!.settings.single,
+          onFrame: (frame) {
+            if (!mounted || _previewStopping || _exitAfterWork) return;
+            _preview.value = frame;
+            if (frame.number == 1) {
+              _onProgress('NUC 效果实时预览中 · 本地计算，未写入模组', null);
+            }
+          },
+        );
+        _message = '预览已停止，可重新预览或确认写入';
+      } finally {
+        if (mounted) {
+          setState(() {
+            _previewActive = false;
+            _previewStopping = false;
+          });
+        }
+      }
+    });
+  }
+
+  void _stopPreview() {
+    if (!_previewActive || _previewStopping) return;
+    setState(() => _previewStopping = true);
+    _service?.cancel();
+    _onProgress('正在停止预览并清理残帧，请稍候', null);
+  }
 
   Future<void> _detect() => _run(() async {
     _detection = null;
@@ -289,14 +514,31 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
         low: _low,
         high: _high,
         gains: _gains,
-        map: _map,
+        preview: _preview,
+        previewActive: _previewActive,
+        previewStopping: _previewStopping || _exitAfterWork,
+        onStartPreview: _startPreview,
+        onStopPreview: _stopPreview,
+        selectedMaps: _selectedMaps,
         mapCount: service.mapCount,
+        fpaKnotsCentiC: service.fpaKnotsCentiC,
+        deviceFpaCentiC: _deviceFpaCentiC,
+        deviceFpaReadAt: _deviceFpaReadAt,
+        anomalyBodyTemperatureC: _anomalyBodyTemperatureC,
+        onAnomalyBodyTemperatureChanged: (value) =>
+            _anomalyBodyTemperatureC = value,
         onCapture: _captureReference,
         onCalculate: () => _run(() async {
+          _preview.value = null;
           _gains = service.calculateNuc(_low!, _high!);
-          _message = '增益计算完成，请检查预览并选择目标 K 图';
+          _message = '增益计算完成，请检查预览并选择一个或多个目标 K 图';
         }),
-        onMapChanged: (map) => setState(() => _map = map),
+        onMapsChanged: (maps) => setState(() {
+          _selectedMaps
+            ..clear()
+            ..addAll(maps);
+        }),
+        onRestoreHistory: _restoreHistoricalBackup,
         onWrite: _writeNuc,
       );
     }
@@ -323,6 +565,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
       }),
       onWrite: () => _writeBad(),
       onClearExisting: () => _writeBad(clear: true),
+      onRestoreHistory: _restoreHistoricalBackup,
     );
   }
 
@@ -396,7 +639,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
                                     ).textTheme.labelMedium,
                                   ),
                                   Text(
-                                    _nuc ? 'NUC 两点校正' : '坏点校正',
+                                    _nuc ? 'NUC 校准' : '坏点校正',
                                     style: Theme.of(
                                       context,
                                     ).textTheme.titleLarge,
@@ -482,6 +725,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
   Widget _status(BuildContext context, {required bool inlineExit}) {
     final backup =
         (_service ?? widget.device.calibration)?.backupPath ?? _backupPath;
+    final recovery = _service?.lastRecoveryPath;
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(
@@ -510,7 +754,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ),
-            if (backup != null || (inlineExit && _showExit))
+            if (backup != null || recovery != null || (inlineExit && _showExit))
               Wrap(
                 spacing: 12,
                 runSpacing: 8,
@@ -526,6 +770,31 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
                           scrollable: true,
                           title: const Text('模组原始备份'),
                           content: SelectableText(backup),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(c),
+                              child: const Text('关闭'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (recovery != null)
+                    TextButton.icon(
+                      icon: const Icon(Icons.restore_page_rounded, size: 18),
+                      label: const Text('查看本次 K 图恢复包'),
+                      onPressed: () => showDialog<void>(
+                        context: context,
+                        builder: (c) => AlertDialog(
+                          scrollable: true,
+                          title: const Text('K 图事务恢复包'),
+                          content: SelectableText(
+                            '$recovery\n\n'
+                            'before-region.bin：写入前完整 K 区。\n'
+                            'Kxx-before.bin：对应 K 图的原始完整数据。\n'
+                            'manifest-prepared.json：写入前的身份、图号及校验清单。\n'
+                            '请保留整个目录；若存在 manifest-unverified.json，表示写入结果需人工核对。',
+                          ),
                           actions: [
                             TextButton(
                               onPressed: () => Navigator.pop(c),
@@ -557,13 +826,13 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
           ),
           const SizedBox(height: 16),
           Text(
-            _nuc ? '使用两个均匀温度参考，校正像素响应差异' : '先检测，再审核需要修复的像素',
+            _nuc ? '使用不同温度的均匀参考，校正像素响应差异' : '先检测，再审核需要修复的像素',
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 12),
           Text(
             _nuc
-                ? '准备稳定、均匀的低温与高温目标。每个参考采集 100 帧，完成后预览增益并选择要更新的 K 图。这是持久化两点增益校准。'
+                ? '准备稳定、均匀的低温与高温表面，最好使用相同材质、相同观测角度，保持距离和其他条件一致，控制变量，仅让温度相差约 10°C。每个参考采集 100 帧，完成后在增益核验中实时对比 NUC 效果，再选择要更新的 K 图。这是模组持久化增益校准。'
                 : '将热成像对准稳定、均匀的目标。检测会采集关快门帧和可选的开快门响应帧；随后在图像与候选列表中选择位置，确认后才写入。',
           ),
           const SizedBox(height: 16),
@@ -588,6 +857,8 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
 
   @override
   void dispose() {
+    if (_previewActive) _service?.cancel();
+    _preview.dispose();
     _scroll.dispose();
     widget.device.removeListener(_deviceChanged);
     super.dispose();

@@ -10,10 +10,13 @@ class StarThermalCalibrationPreview extends StatelessWidget {
     this.points = const {},
     this.existing = const {},
     this.onToggle,
+    this.displayLow,
+    this.displayHigh,
   });
   final List<double> values;
   final Set<int> points, existing;
   final ValueChanged<int>? onToggle;
+  final double? displayLow, displayHigh;
 
   @override
   Widget build(BuildContext context) => AspectRatio(
@@ -34,7 +37,13 @@ class StarThermalCalibrationPreview extends StatelessWidget {
                 onToggle!(y * 120 + x);
               },
         child: CustomPaint(
-          painter: _SensorPlane(values, Set.of(points), Set.of(existing)),
+          painter: _SensorPlane(
+            values,
+            Set.of(points),
+            Set.of(existing),
+            displayLow,
+            displayHigh,
+          ),
         ),
       ),
     ),
@@ -42,13 +51,21 @@ class StarThermalCalibrationPreview extends StatelessWidget {
 }
 
 class _SensorPlane extends CustomPainter {
-  _SensorPlane(this.values, this.points, this.existing);
+  _SensorPlane(
+    this.values,
+    this.points,
+    this.existing,
+    this.displayLow,
+    this.displayHigh,
+  );
   final List<double> values;
   final Set<int> points, existing;
+  final double? displayLow, displayHigh;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final low = values.reduce(math.min), high = values.reduce(math.max);
+    final low = displayLow ?? values.reduce(math.min),
+        high = displayHigh ?? values.reduce(math.max);
     final scale = high == low ? 0.0 : 255 / (high - low);
     final dx = size.width / 120, dy = size.height / 90;
     final paint = Paint()..isAntiAlias = false;
@@ -82,6 +99,8 @@ class _SensorPlane extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SensorPlane old) =>
       !identical(values, old.values) ||
+      displayLow != old.displayLow ||
+      displayHigh != old.displayHigh ||
       !setEquals(points, old.points) ||
       !setEquals(existing, old.existing);
 }

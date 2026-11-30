@@ -941,7 +941,7 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
             _SettingsSection(
               icon: Icons.tune_rounded,
               title: '星象模组校准',
-              subtitle: 'NUC 两点增益与坏点维护 · 在设置内完成采集、审核与写入',
+              subtitle: 'NUC 校准与坏点维护 · 在设置内完成采集、审核与写入',
               child: Column(
                 children: [
                   for (final mode in StarCalibrationMode.values)
@@ -953,11 +953,11 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
                             : Icons.grid_on_rounded,
                       ),
                       title: Text(
-                        mode == StarCalibrationMode.nuc ? 'NUC 两点校正' : '坏点校正',
+                        mode == StarCalibrationMode.nuc ? 'NUC 校准' : '坏点校正',
                       ),
                       subtitle: Text(
                         mode == StarCalibrationMode.nuc
-                            ? '采集低温与高温参考，预览并更新指定 K 图'
+                            ? '采集低温与高温参考，预览并批量更新所选 K 图'
                             : '检测异常像素，在图像与候选列表中审核位置',
                       ),
                       trailing: const Icon(Icons.chevron_right_rounded),
