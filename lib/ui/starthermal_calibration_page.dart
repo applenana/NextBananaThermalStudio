@@ -33,6 +33,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
   List<int>? _gains;
   BadPixelDetection? _detection;
   final Set<int> _selected = {};
+  final _scroll = ScrollController();
   bool _busy = false, _closing = false, _exitAfterWork = false;
   bool _ignoreExisting = false;
   bool _responseCheck = true;
@@ -173,6 +174,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
             builder: (context) {
               _confirmationContext = context;
               return AlertDialog(
+                scrollable: true,
                 title: const Text('确认写入模组校准数据'),
                 content: Text(
                   '$details\n\n将保存备份、写入并回读核验。请保持供电，等待完成。\n备份目录：${_service!.directory.path}',
@@ -278,10 +280,11 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
     _message = '检测完成：${_detection!.points.length} 个候选，请审核后写入';
   });
 
-  Widget _editor() {
+  Widget _editor(double previewHeight) {
     final service = _service!;
     if (_nuc) {
       return StarThermalNucEditor(
+        previewHeight: previewHeight,
         editable: _editable,
         low: _low,
         high: _high,
@@ -302,6 +305,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
       _existingPoints = existingBadPixels(service.baseline!, service.mapCount);
     }
     return StarThermalBadPixelEditor(
+      previewHeight: previewHeight,
       editable: _editable,
       detection: _detection,
       selected: _selected,
@@ -336,84 +340,190 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
     }
   }
 
+  bool get _showExit => _ownsSession || _service != null || _error.isNotEmpty;
+  String get _exitLabel => _error.startsWith('恢复失败')
+      ? '重试恢复并返回设置'
+      : _ownsSession
+      ? (_busy ? '取消操作并恢复热像' : '结束校准并恢复热像')
+      : '返回设置';
+
+  Widget _exitButton() => OutlinedButton.icon(
+    onPressed: _closing || _service?.writing == true ? null : _finish,
+    icon: const Icon(Icons.exit_to_app_rounded, size: 18),
+    label: Text(_exitLabel, textAlign: TextAlign.center),
+  );
+
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final busy = _busy || _closing;
-    final backup =
-        (_service ?? widget.device.calibration)?.backupPath ?? _backupPath;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            IconButton(
-              tooltip: _ownsSession ? '结束校准并返回设置' : '返回设置',
-              onPressed: _closing || _service?.writing == true ? null : _finish,
-              icon: const Icon(Icons.arrow_back_rounded),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('设置 / 星象模组校准', style: theme.textTheme.labelMedium),
-                  Text(
-                    _nuc ? 'NUC 两点校正' : '坏点校正',
-                    style: theme.textTheme.titleLarge,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, size) {
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      final dock =
+          size.maxHeight >= 420 * scale && size.maxWidth >= 540 * scale;
+      final previewHeight = (size.maxHeight * 0.55).clamp(160.0, 420.0);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Scrollbar(
+              controller: _scroll,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1280),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            IconButton(
+                              tooltip: _ownsSession ? '结束校准并返回设置' : '返回设置',
+                              onPressed: _closing || _service?.writing == true
+                                  ? null
+                                  : _finish,
+                              icon: const Icon(Icons.arrow_back_rounded),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '设置 / 星象模组校准',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.labelMedium,
+                                  ),
+                                  Text(
+                                    _nuc ? 'NUC 两点校正' : '坏点校正',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleLarge,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        _status(context, inlineExit: !dock),
+                        const SizedBox(height: 12),
+                        // Keep the editor at the same position through width/height changes.
+                        if (_service != null)
+                          _editor(previewHeight)
+                        else
+                          _preparation(context),
+                        if (!dock && _showExit)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: _exitButton(),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
             ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: _service != null ? _editor() : _preparation(context),
           ),
-        ),
-        // Status and exit stay visible even while the workspace scrolls.
-        Card(
-          margin: EdgeInsets.zero,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  _ownsSession ? 'USB 校准会话 · 实时热像已暂停' : '校准准备与结果',
-                  style: theme.textTheme.labelLarge,
+          if (dock && _showExit)
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1280),
+                child: Card(
+                  margin: EdgeInsets.zero,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                _error.isEmpty ? _message : '操作异常，请查看上方详情',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: _error.isEmpty
+                                      ? null
+                                      : Theme.of(context).colorScheme.error,
+                                ),
+                              ),
+                              if (_busy || _closing)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: LinearProgressIndicator(
+                                    value: _closing ? null : _progress,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Flexible(child: _exitButton()),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 4),
-                Text(_message),
-                if (busy)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: LinearProgressIndicator(
-                      value: _closing ? null : _progress,
-                    ),
-                  ),
-                if (_error.isNotEmpty)
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 100),
-                    child: SingleChildScrollView(
-                      child: SelectableText(
-                        _error,
-                        style: TextStyle(color: theme.colorScheme.error),
-                      ),
-                    ),
-                  ),
-                if (backup != null)
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
+              ),
+            ),
+        ],
+      );
+    },
+  );
+
+  Widget _status(BuildContext context, {required bool inlineExit}) {
+    final backup =
+        (_service ?? widget.device.calibration)?.backupPath ?? _backupPath;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              _ownsSession ? 'USB 校准会话 · 实时热像已暂停' : '校准准备与结果',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const SizedBox(height: 4),
+            Text(_message),
+            if (_busy || _closing)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: LinearProgressIndicator(
+                  value: _closing ? null : _progress,
+                ),
+              ),
+            if (_error.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: SelectableText(
+                  _error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            if (backup != null || (inlineExit && _showExit))
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (backup != null)
+                    TextButton.icon(
                       icon: const Icon(Icons.folder_outlined, size: 18),
                       label: const Text('查看备份位置'),
                       onPressed: () => showDialog<void>(
                         context: context,
                         builder: (c) => AlertDialog(
+                          scrollable: true,
                           title: const Text('模组原始备份'),
                           content: SelectableText(backup),
                           actions: [
@@ -425,35 +535,18 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
                         ),
                       ),
                     ),
-                  ),
-                if (_ownsSession || _service != null || _error.isNotEmpty)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.exit_to_app_rounded, size: 18),
-                      onPressed: _closing || _service?.writing == true
-                          ? null
-                          : _finish,
-                      label: Text(
-                        _error.startsWith('恢复失败')
-                            ? '重试恢复并返回设置'
-                            : _ownsSession
-                            ? (_busy ? '取消操作并恢复热像' : '结束校准并恢复热像')
-                            : '返回设置',
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+                  if (inlineExit && _showExit) _exitButton(),
+                ],
+              ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
   Widget _preparation(BuildContext context) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -495,6 +588,7 @@ class _CalibrationPageState extends State<StarThermalCalibrationWorkspace> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     widget.device.removeListener(_deviceChanged);
     super.dispose();
   }

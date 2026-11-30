@@ -2,12 +2,14 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../starthermal/calibration_service.dart';
 import 'starthermal_calibration_preview.dart';
+import 'starthermal_calibration_layout.dart';
 
 /// Two-reference workflow, independent of the bad-pixel inspection workspace.
 class StarThermalNucEditor extends StatefulWidget {
   const StarThermalNucEditor({
     super.key,
     required this.editable,
+    required this.previewHeight,
     required this.low,
     required this.high,
     required this.gains,
@@ -19,6 +21,7 @@ class StarThermalNucEditor extends StatefulWidget {
     required this.onWrite,
   });
   final bool editable;
+  final double previewHeight;
   final NucReference? low, high;
   final List<int>? gains;
   final int map, mapCount;
@@ -59,7 +62,7 @@ class _NucEditorState extends State<StarThermalNucEditor> {
       const SizedBox(height: 12),
       Card(
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(16),
           child: _step < 2 ? _reference(context, _step == 1) : _review(context),
         ),
       ),
@@ -68,8 +71,8 @@ class _NucEditorState extends State<StarThermalNucEditor> {
 
   Widget _reference(BuildContext context, bool high) {
     final reference = high ? widget.high : widget.low;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final controls = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
           high ? '对准均匀高温目标' : '对准均匀低温目标',
@@ -83,25 +86,11 @@ class _NucEditorState extends State<StarThermalNucEditor> {
         ),
         const SizedBox(height: 16),
         if (reference != null) ...[
-          Wrap(
-            spacing: 20,
-            runSpacing: 8,
-            children: [
-              Text('参考均值  ${reference.average.toStringAsFixed(1)} AD'),
-              Text(
-                '帧均值范围  ${reference.frameMeans.reduce(math.min).toStringAsFixed(1)}–${reference.frameMeans.reduce(math.max).toStringAsFixed(1)} AD',
-              ),
-            ],
+          Text('参考均值  ${reference.average.toStringAsFixed(1)} AD'),
+          const SizedBox(height: 8),
+          Text(
+            '帧均值范围  ${reference.frameMeans.reduce(math.min).toStringAsFixed(1)}–${reference.frameMeans.reduce(math.max).toStringAsFixed(1)} AD',
           ),
-          const SizedBox(height: 12),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: StarThermalCalibrationPreview(
-              values: reference.mean.map((v) => v.toDouble()).toList(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          const Text('预览为相对 AD 灰度；帧均值范围用于检查目标稳定性。'),
           const SizedBox(height: 16),
         ],
         Wrap(
@@ -123,25 +112,36 @@ class _NucEditorState extends State<StarThermalNucEditor> {
         ),
       ],
     );
+    if (reference == null) return controls;
+    return CalibrationColumns(
+      sideFirstWhenStacked: true,
+      side: controls,
+      main: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CalibrationPreviewBox(
+            height: widget.previewHeight,
+            child: StarThermalCalibrationPreview(
+              values: reference.mean.map((v) => v.toDouble()).toList(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text('预览为相对 AD 灰度；帧均值范围用于检查目标稳定性。'),
+        ],
+      ),
+    );
   }
 
   Widget _review(BuildContext context) {
     final gains = widget.gains;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final controls = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text('核验两点参考与增益', style: Theme.of(context).textTheme.titleLarge),
         const SizedBox(height: 12),
-        Wrap(
-          spacing: 24,
-          runSpacing: 8,
-          children: [
-            Text('低温参考  ${widget.low?.average.toStringAsFixed(1) ?? "未采集"} AD'),
-            Text(
-              '高温参考  ${widget.high?.average.toStringAsFixed(1) ?? "未采集"} AD',
-            ),
-          ],
-        ),
+        Text('低温参考  ${widget.low?.average.toStringAsFixed(1) ?? "未采集"} AD'),
+        const SizedBox(height: 8),
+        Text('高温参考  ${widget.high?.average.toStringAsFixed(1) ?? "未采集"} AD'),
         const SizedBox(height: 12),
         FilledButton.tonalIcon(
           onPressed:
@@ -153,43 +153,45 @@ class _NucEditorState extends State<StarThermalNucEditor> {
         ),
         if (gains != null) ...[
           const SizedBox(height: 16),
-          Text(
-            'Q13 增益 ${gains.reduce(math.min)}–${gains.reduce(math.max)} · 8192 = 1 倍',
+          DropdownButton<int>(
+            isExpanded: true,
+            value: widget.map,
+            items: List.generate(
+              widget.mapCount,
+              (i) => DropdownMenuItem(value: i, child: Text('目标 K 图 $i')),
+            ),
+            onChanged: widget.editable ? (v) => widget.onMapChanged(v!) : null,
           ),
-          const SizedBox(height: 8),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: widget.editable ? widget.onWrite : null,
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('写入所选 K 图并校验', textAlign: TextAlign.center),
+          ),
+          const SizedBox(height: 12),
+          const Text('仅更新所选图的有效区域，该图原有坏点标记也会被替换。写入前需确认，并保存备份。'),
+        ],
+      ],
+    );
+    if (gains == null) return controls;
+    return CalibrationColumns(
+      sideFirstWhenStacked: true,
+      side: controls,
+      main: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CalibrationPreviewBox(
+            height: widget.previewHeight,
             child: StarThermalCalibrationPreview(
               values: gains.map((v) => v.toDouble()).toList(),
             ),
           ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 16,
-            runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              DropdownButton<int>(
-                value: widget.map,
-                items: List.generate(
-                  widget.mapCount,
-                  (i) => DropdownMenuItem(value: i, child: Text('目标 K 图 $i')),
-                ),
-                onChanged: widget.editable
-                    ? (v) => widget.onMapChanged(v!)
-                    : null,
-              ),
-              FilledButton.icon(
-                onPressed: widget.editable ? widget.onWrite : null,
-                icon: const Icon(Icons.save_outlined),
-                label: const Text('写入所选 K 图并校验'),
-              ),
-            ],
+          const SizedBox(height: 12),
+          Text(
+            'Q13 增益 ${gains.reduce(math.min)}–${gains.reduce(math.max)} · 8192 = 1 倍',
           ),
-          const SizedBox(height: 8),
-          const Text('仅更新所选图的有效区域，该图原有坏点标记也会被替换。写入前需确认，并保存备份。'),
         ],
-      ],
+      ),
     );
   }
 }

@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import '../starthermal/calibration_math.dart';
 import 'starthermal_calibration_preview.dart';
+import 'starthermal_calibration_layout.dart';
 
 /// Image-led inspection with a separate candidate panel; no USB work in the UI.
 class StarThermalBadPixelEditor extends StatefulWidget {
   const StarThermalBadPixelEditor({
     super.key,
     required this.editable,
+    required this.previewHeight,
     required this.detection,
     required this.selected,
     required this.existing,
@@ -22,6 +24,7 @@ class StarThermalBadPixelEditor extends StatefulWidget {
     required this.onClearExisting,
   });
   final bool editable, ignoreExisting, responseCheck;
+  final double previewHeight;
   final BadPixelDetection? detection;
   final Set<int> selected, existing;
   final int mapCount;
@@ -36,6 +39,8 @@ class StarThermalBadPixelEditor extends StatefulWidget {
 
 class _BadPixelEditorState extends State<StarThermalBadPixelEditor> {
   final _coordinates = TextEditingController();
+  final _candidateScroll = ScrollController();
+  final _candidateKey = GlobalKey();
   String? _coordinateError;
 
   void _toggle(int index) {
@@ -112,25 +117,9 @@ class _BadPixelEditorState extends State<StarThermalBadPixelEditor> {
         ),
       ),
       const SizedBox(height: 12),
-      LayoutBuilder(
-        builder: (context, size) {
-          final image = _image(context);
-          final candidates = _candidates(context);
-          if (size.maxWidth < 800) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [image, const SizedBox(height: 12), candidates],
-            );
-          }
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: image),
-              const SizedBox(width: 12),
-              SizedBox(width: 300, child: candidates),
-            ],
-          );
-        },
+      CalibrationColumns(
+        main: _image(context),
+        side: KeyedSubtree(key: _candidateKey, child: _candidates(context)),
       ),
       const SizedBox(height: 12),
       Card(
@@ -143,14 +132,25 @@ class _BadPixelEditorState extends State<StarThermalBadPixelEditor> {
               value: widget.ignoreExisting,
               onChanged: widget.editable ? widget.onIgnoreExisting : null,
             ),
-            ListTile(
-              title: const Text('清除全部已有坏点标记'),
-              subtitle: const Text('将更新所有 K 图，需要单独确认并回读校验'),
-              trailing: OutlinedButton(
-                onPressed: widget.editable && widget.existing.isNotEmpty
-                    ? widget.onClearExisting
-                    : null,
-                child: const Text('清除标记…'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('清除全部已有坏点标记'),
+                  const SizedBox(height: 6),
+                  const Text('将更新所有 K 图，需要单独确认并回读校验'),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton(
+                      onPressed: widget.editable && widget.existing.isNotEmpty
+                          ? widget.onClearExisting
+                          : null,
+                      child: const Text('清除标记…'),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -170,25 +170,26 @@ class _BadPixelEditorState extends State<StarThermalBadPixelEditor> {
             Text('像素审核', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 12),
             if (detection == null)
-              const AspectRatio(
-                aspectRatio: 120 / 90,
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.grid_on_rounded, size: 56),
-                      SizedBox(height: 12),
-                      Text('检测完成后在此审核图像'),
-                    ],
-                  ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.grid_on_rounded, size: 40),
+                    SizedBox(height: 12),
+                    Text('检测完成后在此审核图像', textAlign: TextAlign.center),
+                  ],
                 ),
               )
             else
-              StarThermalCalibrationPreview(
-                values: detection.preview,
-                points: widget.selected,
-                existing: widget.existing,
-                onToggle: widget.editable ? _toggle : null,
+              CalibrationPreviewBox(
+                height: widget.previewHeight,
+                child: StarThermalCalibrationPreview(
+                  values: detection.preview,
+                  points: widget.selected,
+                  existing: widget.existing,
+                  onToggle: widget.editable ? _toggle : null,
+                ),
               ),
             const SizedBox(height: 12),
             const Text('红圈：待写入 · 青圈：已有标记\n点击图像可增删选择。使用模组原始坐标，X 0–119，Y 2–91。'),
@@ -247,32 +248,41 @@ class _BadPixelEditorState extends State<StarThermalBadPixelEditor> {
               ],
             ),
             SizedBox(
-              height: 240,
+              height: points.isEmpty
+                  ? null
+                  : widget.previewHeight.clamp(140.0, 300.0),
               child: points.isEmpty
-                  ? const Center(
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 16),
                       child: Text(
                         '尚无候选，可先检测\n或手动添加坐标',
                         textAlign: TextAlign.center,
                       ),
                     )
-                  : ListView.builder(
-                      itemCount: points.length,
-                      itemBuilder: (_, i) {
-                        final index = points[i],
-                            marked = widget.markedMaps(index);
-                        return CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          dense: true,
-                          title: Text('(${index % 120}, ${index ~/ 120})'),
-                          subtitle: Text(
-                            '已标记 $marked/${widget.mapCount} 张 K 图',
-                          ),
-                          value: widget.selected.contains(index),
-                          onChanged: widget.editable && marked < widget.mapCount
-                              ? (_) => _toggle(index)
-                              : null,
-                        );
-                      },
+                  : Scrollbar(
+                      controller: _candidateScroll,
+                      child: ListView.builder(
+                        controller: _candidateScroll,
+                        primary: false,
+                        itemCount: points.length,
+                        itemBuilder: (_, i) {
+                          final index = points[i],
+                              marked = widget.markedMaps(index);
+                          return CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: Text('(${index % 120}, ${index ~/ 120})'),
+                            subtitle: Text(
+                              '已标记 $marked/${widget.mapCount} 张 K 图',
+                            ),
+                            value: widget.selected.contains(index),
+                            onChanged:
+                                widget.editable && marked < widget.mapCount
+                                ? (_) => _toggle(index)
+                                : null,
+                          );
+                        },
+                      ),
                     ),
             ),
             const Divider(),
@@ -309,6 +319,7 @@ class _BadPixelEditorState extends State<StarThermalBadPixelEditor> {
 
   @override
   void dispose() {
+    _candidateScroll.dispose();
     _coordinates.dispose();
     super.dispose();
   }
