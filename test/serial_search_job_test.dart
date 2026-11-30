@@ -40,48 +40,51 @@ void main() {
 
   for (final phase in ['打开端口并启动接收', '等待设备身份应答', '停止接收并释放端口']) {
     test(
-      'stalled $phase ends UI wait but keeps ownership until late cleanup',
+      'stalled $phase is skipped while the scan continues to another port',
       () async {
         final commands = ReceivePort();
         addTearDown(commands.close);
-        final cancelled = Completer<void>();
-        commands.listen((_) {
-          if (!cancelled.isCompleted) cancelled.complete();
-        });
+        final quarantined = <String>{};
         late SendPort worker;
         final job = SerialSearchJob(
           probeBudget: const Duration(milliseconds: 30),
-          cancelGrace: const Duration(milliseconds: 20),
+          cancelGrace: const Duration(milliseconds: 100),
+          onPortAbandoned: quarantined.add,
+          onPortReleased: quarantined.remove,
         );
         final result = job.run((messages) async {
           worker = messages;
+          commands.listen((command) {
+            if (command is Map && command['skip'] == 1) {
+              worker.send({'portAbandoned': 'COM-test'});
+              worker.send({'probe': 'COM-next', 'attempt': 2});
+              worker.send({
+                'scanDone': true,
+                'port': 'COM-next',
+                'info': {'SerialNum': 'ok'},
+              });
+              // Simulate the original handle finally being cleaned after the
+              // successful scan result has already been returned.
+              worker.send({'portReleased': 'COM-test'});
+              worker.send({
+                'done': true,
+                'port': 'COM-next',
+                'info': {'SerialNum': 'ok'},
+              });
+            }
+          });
           messages.send(commands.sendPort);
           messages.send({'probe': 'COM-test'});
           messages.send({'phase': 'COM-test：$phase'});
         });
-        await expectLater(
-          result.timeout(const Duration(seconds: 2)),
-          throwsA(
-            isA<StateError>().having(
-              (e) => e.message,
-              'phase',
-              contains(phase),
-            ),
-          ),
-        );
-        await cancelled.future;
+        final found = await result.timeout(const Duration(seconds: 2));
+        expect(found.port, 'COM-next');
+        expect(found.info?['SerialNum'], 'ok');
+        expect(quarantined, {'COM-test'});
         expect(job.released, false);
-        await expectLater(job.cancel(), throwsStateError);
-        // A driver can return after the caller timed out. Its cleanup must still
-        // release the reservation; its late identity must not start a connection.
-        worker.send({
-          'done': true,
-          'port': 'COM-test',
-          'info': {'SerialNum': 'late'},
-        });
         await job.whenReleased.timeout(const Duration(seconds: 1));
         expect(job.released, true);
-        await job.cancel();
+        expect(quarantined, isEmpty);
       },
     );
   }
@@ -121,26 +124,33 @@ void main() {
   test('progress cannot extend total port deadline', () async {
     final job = SerialSearchJob(
       probeBudget: const Duration(milliseconds: 35),
-      cancelGrace: const Duration(milliseconds: 15),
+      cancelGrace: const Duration(milliseconds: 100),
     );
+    final commands = ReceivePort();
+    addTearDown(commands.close);
     late SendPort worker;
     Timer? chatter;
+    commands.listen((message) {
+      if (message is Map && message['skip'] == 1) {
+        chatter?.cancel();
+        worker.send({'probe': 'COM-next', 'attempt': 2});
+        worker.send({'scanDone': true});
+        worker.send({'done': true});
+      }
+    });
     final result = job.run((messages) async {
       worker = messages;
+      messages.send(commands.sendPort);
       messages.send({'probe': 'COM-test'});
       chatter = Timer.periodic(const Duration(milliseconds: 5), (_) {
         messages.send({'phase': 'still waiting'});
       });
     });
     try {
-      await expectLater(
-        result.timeout(const Duration(seconds: 1)),
-        throwsStateError,
-      );
+      expect((await result.timeout(const Duration(seconds: 1))).port, isNull);
+      await job.whenReleased;
     } finally {
       chatter?.cancel();
-      worker.send({'done': true});
-      await job.whenReleased;
     }
   });
 

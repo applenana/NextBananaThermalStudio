@@ -359,16 +359,23 @@ class SerialService {
       );
     }
     final previous = _searchJob;
-    if (previous != null && !previous.released) {
+    if (previous != null && !previous.scanFinished) {
       throw StateError('上次串口探测尚未释放端口，请等待或拔插设备后重试；必要时重启上位机');
     }
     final job = _searchJob = SerialSearchJob(
       probeBudget: perPortTimeout + const Duration(seconds: 5),
       onProbe: onProbe,
       onLog: onLog,
+      onPortAbandoned: (port) {
+        if (_quarantinedSearchPorts.add(port)) {
+          onLog?.call('$port：句柄尚未确认释放，后续扫描将暂时跳过此端口');
+        }
+      },
+      onPortReleased: _quarantinedSearchPorts.remove,
     );
-    // Enumeration, opening, RX startup and disposal all stay in the worker.
-    // Keep job alive after a deadline until the worker confirms disposal.
+    // Enumeration runs in the coordinator; each port's native handle and RX
+    // reader live in a separate worker so one stuck driver call cannot block
+    // the remaining ports. Keep cleanup messages alive for late releases.
     unawaited(
       job.whenReleased.then((_) {
         if (identical(_searchJob, job)) _searchJob = null;
@@ -379,6 +386,7 @@ class SerialService {
         _searchIsolateEntry,
         _SearchArgs(
           allowedPorts: allowedPorts?.toList(),
+          quarantinedPorts: _quarantinedSearchPorts.toList(),
           baud: baud,
           timeoutMs: perPortTimeout.inMilliseconds,
           sendPort: messages,
@@ -390,6 +398,7 @@ class SerialService {
   }
 
   static SerialSearchJob? _searchJob;
+  static final Set<String> _quarantinedSearchPorts = <String>{};
   static IdentityHandshake? _activeSearchProbe;
   static bool _searchCancelled = false;
 
@@ -441,11 +450,13 @@ class SerialService {
 
 class _SearchArgs {
   final List<String>? allowedPorts;
+  final List<String> quarantinedPorts;
   final int baud;
   final int timeoutMs;
   final SendPort sendPort;
   const _SearchArgs({
     required this.allowedPorts,
+    required this.quarantinedPorts,
     required this.baud,
     required this.timeoutMs,
     required this.sendPort,
@@ -454,44 +465,222 @@ class _SearchArgs {
 
 Future<void> _searchIsolateEntry(_SearchArgs args) async {
   final commands = ReceivePort();
-  commands.listen((_) {
-    SerialService._searchCancelled = true;
-    SerialService._activeSearchProbe?.cancel();
+  var cancelled = false;
+  SendPort? activeChildCommands;
+  Completer<void>? skipCurrent;
+  Completer<void>? cancelCurrent;
+  var activeAttempt = 0;
+  commands.listen((message) {
+    if (message == null) {
+      cancelled = true;
+      activeChildCommands?.send(null);
+      if (cancelCurrent != null && !cancelCurrent.isCompleted) {
+        cancelCurrent.complete();
+      }
+    } else if (message is Map &&
+        message['skip'] == activeAttempt &&
+        skipCurrent != null &&
+        !skipCurrent.isCompleted) {
+      skipCurrent.complete();
+    }
   });
   args.sendPort.send(commands.sendPort);
   String? foundPort;
   Map<String, dynamic>? foundInfo;
+  String? scanError;
+  final pendingPortCleanup = <Future<void>>[];
   try {
     args.sendPort.send({'phase': '枚举串口'});
     final ports = SerialService.listPorts()
         .where(
           (p) =>
-              args.allowedPorts == null || args.allowedPorts!.contains(p.name),
+              (args.allowedPorts == null ||
+                  args.allowedPorts!.contains(p.name)) &&
+              !args.quarantinedPorts.contains(p.name),
         )
         .toList();
     final ordered = [
       ...ports.where(SerialService._isLikelyTarget),
       ...ports.where((p) => !SerialService._isLikelyTarget(p)),
     ];
+    final seen = <String>{};
+    var attempt = 0;
     for (final port in ordered) {
-      if (SerialService._searchCancelled) break;
-      args.sendPort.send({'probe': port.name});
-      final info = await SerialService._probeDeviceCore(
-        port.name,
-        baud: args.baud,
-        timeoutMs: args.timeoutMs,
-        onLog: (message) => args.sendPort.send({'phase': message}),
-      );
-      if (!SerialService._searchCancelled && info != null) {
-        foundPort = port.name;
-        foundInfo = info;
+      if (cancelled) break;
+      if (!seen.add(port.name)) continue;
+
+      attempt++;
+      activeAttempt = attempt;
+      skipCurrent = Completer<void>();
+      cancelCurrent = Completer<void>();
+      activeChildCommands = null;
+      args.sendPort.send({'probe': port.name, 'attempt': attempt});
+
+      final resultPort = ReceivePort();
+      final probeResult = Completer<Map<dynamic, dynamic>>();
+      final cleanupDone = Completer<void>();
+      var childReportedCompletion = false;
+      resultPort.listen((message) {
+        if (message is Map && message['commands'] is SendPort) {
+          if (activeAttempt == attempt) {
+            activeChildCommands = message['commands'] as SendPort;
+            if (cancelled) activeChildCommands!.send(null);
+          }
+        } else if (message is Map && message['phase'] is String) {
+          args.sendPort.send({'phase': message['phase'] as String});
+        } else if (message is Map && message['probeDone'] == true) {
+          childReportedCompletion = true;
+          final released = message['released'] == true;
+          args.sendPort.send({
+            released ? 'portReleased' : 'portAbandoned': port.name,
+          });
+          if (!probeResult.isCompleted) probeResult.complete(message);
+          if (!cleanupDone.isCompleted) cleanupDone.complete();
+          resultPort.close();
+        } else if (message == null || message is List) {
+          // Exiting without an explicit dispose acknowledgement leaves this
+          // endpoint quarantined, but the remaining ports can still be tested.
+          if (!childReportedCompletion) {
+            args.sendPort.send({'portAbandoned': port.name});
+            if (!probeResult.isCompleted) {
+              probeResult.complete(<dynamic, dynamic>{});
+            }
+            if (!cleanupDone.isCompleted) cleanupDone.complete();
+          }
+          resultPort.close();
+        }
+      });
+      pendingPortCleanup.add(cleanupDone.future);
+
+      try {
+        await Isolate.spawn<_ProbePortArgs>(
+          _probePortIsolateEntry,
+          _ProbePortArgs(
+            name: port.name,
+            baud: args.baud,
+            timeoutMs: args.timeoutMs,
+            attempt: attempt,
+            resultPort: resultPort.sendPort,
+          ),
+          onExit: resultPort.sendPort,
+          onError: resultPort.sendPort,
+        );
+      } catch (error) {
+        // No child was started, so this attempt cannot retain a native handle.
+        args.sendPort.send({'portReleased': port.name});
+        if (!probeResult.isCompleted) {
+          probeResult.complete(<dynamic, dynamic>{});
+        }
+        if (!cleanupDone.isCompleted) cleanupDone.complete();
+        resultPort.close();
+        args.sendPort.send({'phase': '${port.name}：无法启动探测线程：$error'});
+      }
+
+      final outcome = await Future.any<Object>([
+        probeResult.future,
+        skipCurrent.future.then<Object>((_) => const _SkippedPort()),
+        cancelCurrent.future.then<Object>((_) => const _CancelledPort()),
+      ]);
+      if (outcome is _CancelledPort) {
+        activeChildCommands?.send(null);
+        await probeResult.future;
         break;
       }
+      if (outcome is _SkippedPort) {
+        // Prefer a result that completed at the same time as the deadline.
+        if (probeResult.isCompleted) {
+          final result = await probeResult.future;
+          if (!cancelled &&
+              result['released'] == true &&
+              result['info'] is Map) {
+            foundPort = port.name;
+            foundInfo = (result['info'] as Map).cast<String, dynamic>();
+            break;
+          }
+        } else {
+          args.sendPort.send({'portAbandoned': port.name});
+        }
+        activeChildCommands = null;
+        continue;
+      }
+
+      final result = outcome as Map<dynamic, dynamic>;
+      if (!cancelled && result['released'] == true && result['info'] is Map) {
+        foundPort = port.name;
+        foundInfo = (result['info'] as Map).cast<String, dynamic>();
+        break;
+      }
+      activeChildCommands = null;
     }
+  } catch (error) {
+    scanError = '串口扫描失败：$error';
+    args.sendPort.send({'phase': scanError});
   } finally {
+    // Return the result promptly even if a timed-out native call is still
+    // unwinding. Keep the channel and coordinator alive for late cleanup.
+    args.sendPort.send({
+      'scanDone': true,
+      'port': foundPort,
+      'info': foundInfo,
+      'error': ?scanError,
+    });
+    await Future.wait(pendingPortCleanup);
     commands.close();
   }
-  // Only acknowledge release after successful cleanup. If disposal throws,
-  // onError/onExit leaves the caller's reservation intact instead of reopening.
   args.sendPort.send({'done': true, 'port': foundPort, 'info': foundInfo});
+}
+
+class _SkippedPort {
+  const _SkippedPort();
+}
+
+class _CancelledPort {
+  const _CancelledPort();
+}
+
+class _ProbePortArgs {
+  const _ProbePortArgs({
+    required this.name,
+    required this.baud,
+    required this.timeoutMs,
+    required this.attempt,
+    required this.resultPort,
+  });
+
+  final String name;
+  final int baud, timeoutMs, attempt;
+  final SendPort resultPort;
+}
+
+Future<void> _probePortIsolateEntry(_ProbePortArgs args) async {
+  SerialService._searchCancelled = false;
+  SerialService._activeSearchProbe = null;
+  final commands = ReceivePort();
+  commands.listen((_) {
+    SerialService._searchCancelled = true;
+    SerialService._activeSearchProbe?.cancel();
+  });
+  args.resultPort.send({'commands': commands.sendPort});
+  Map<String, dynamic>? info;
+  var released = false;
+  try {
+    info = await SerialService._probeDeviceCore(
+      args.name,
+      baud: args.baud,
+      timeoutMs: args.timeoutMs,
+      onLog: (message) => args.resultPort.send({'phase': message}),
+    );
+    // _probeDeviceCore returns only after SerialService.dispose completes.
+    released = true;
+  } catch (error) {
+    args.resultPort.send({'phase': '${args.name}：探测或释放端口失败：$error'});
+  } finally {
+    args.resultPort.send({
+      'probeDone': true,
+      'attempt': args.attempt,
+      'released': released,
+      'info': info,
+    });
+    commands.close();
+  }
 }
