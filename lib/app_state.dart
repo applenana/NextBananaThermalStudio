@@ -486,6 +486,7 @@ class AppState extends ChangeNotifier {
             _onThermalFrame(max, min, avg, 120, 90, temperatures);
           },
           write: (line) => _serial.writeAll(Uint8List.fromList(line.codeUnits)),
+          writeBytes: _serial.writeAll,
           setBaud: (value) async {
             await _serial.setBaud(value);
             _lastBaud = value;
@@ -563,9 +564,11 @@ class AppState extends ChangeNotifier {
     if (cb != null) {
       cb.removeListener(_onStarThermalChanged);
       try {
-        await _serial.writeAll(
-          Uint8List.fromList('StopY16Stream\nEndTransfer\n'.codeUnits),
-        );
+        if (cb.bridge == null) {
+          await _serial.writeAll(
+            Uint8List.fromList('StopY16Stream\nEndTransfer\n'.codeUnits),
+          );
+        }
       } catch (_) {}
       cb.dispose();
       // StarThermal defaults and adjustments must not leak into the next device.

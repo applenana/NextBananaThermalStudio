@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../starthermal/controller.dart';
+import 'starthermal_calibration_page.dart';
 
 /// Compact status inside the common connection bar; baud selection lives there.
 class StarThermalControls extends StatelessWidget {
@@ -20,6 +21,22 @@ class StarThermalControls extends StatelessWidget {
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
+          for (final mode in StarCalibrationMode.values)
+            TextButton.icon(
+              onPressed: d.busy
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            StarThermalCalibrationPage(device: d, mode: mode),
+                      ),
+                    ),
+              icon: Icon(
+                mode == StarCalibrationMode.nuc ? Icons.tune : Icons.grid_on,
+                size: 16,
+              ),
+              label: Text(mode == StarCalibrationMode.nuc ? 'NUC 校正' : '坏点校正'),
+            ),
           Tooltip(
             message: '曲线 ${d.liveCurveIndex ?? "—"} · CRC 错误 ${d.crcErrors}',
             child: Text(

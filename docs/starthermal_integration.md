@@ -58,3 +58,7 @@ StarThermal 通过 GetSysInfo 的型号与协议版本识别，保留旧设备�
 原生启动检查覆盖阻塞初始化时动画线程响应、首帧后关闭、初始化失败、重新创建与重复清理。
 可用 `tools/windows_startup_check` 独立构建，不启动 Flutter 引擎。
 Windows Release 构建通过（包含 CUDA/PFT 扩展包）；未运行 Flutter 页面测试。
+
+## NUC 与坏点校准扩展
+
+星象设备连接栏新增「NUC 校正」和「坏点校正」，通过固件 USB 透传 V1 执行原始模组读写。操作步骤、备份格式、异常恢复及测试入口见 [星象校准说明](starthermal_calibration.md)。

@@ -20,6 +20,7 @@ class StarThermalClient {
   final Future<void> Function(int) setHostBaud;
   final void Function(Uint8List) onStream;
   final ResponseParser _parser = ResponseParser();
+  void Function(Uint8List)? exclusiveFeed;
   Completer<DeviceResponse>? _pending;
   String? _api;
   bool streaming = false, closed = false, _draining = false;
@@ -34,6 +35,10 @@ class StarThermalClient {
   });
 
   void feed(Uint8List bytes) {
+    if (exclusiveFeed != null) {
+      exclusiveFeed!(bytes);
+      return;
+    }
     _lastByte = DateTime.now();
     if (closed || _draining) return;
     if (streaming) {
@@ -68,15 +73,22 @@ class StarThermalClient {
   }
 
   Future<DeviceResponse> once(String command) async {
+    if (exclusiveFeed != null) throw StateError('USB 校准正在独占串口');
     if (closed) throw StateError('设备已断开');
     if (streaming || _pending != null) throw StateError('串口忙');
     _api = command.trim().split(' ').first;
     final pending = _pending = Completer<DeviceResponse>();
     // Attach timeout handler before writing (a synchronous fake transport can reply).
     final response = pending.future.timeout(const Duration(seconds: 8));
+    // A fast error reply can arrive before an asynchronous UART write returns.
+    // Observe it immediately; awaiting response below still propagates the error.
+    response.ignore();
     try {
       await write('$command\n');
       return await response;
+    } catch (e) {
+      if (!pending.isCompleted) pending.completeError(e);
+      rethrow;
     } finally {
       _pending = null;
       _api = null;

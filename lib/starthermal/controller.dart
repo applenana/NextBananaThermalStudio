@@ -12,6 +12,8 @@ import 'protocol.dart';
 import 'restore.dart';
 import 'stream_worker.dart';
 import 'temperature_context.dart';
+import 'usb_bridge.dart';
+import 'calibration_service.dart';
 
 class SavedCbPhoto {
   final String path, id, serial;
@@ -57,12 +59,19 @@ class StarThermalController extends ChangeNotifier {
   double fps = 0, ratio = 0;
   StreamWorker? _worker;
   Timer? _heartbeat;
+  UsbBridge? bridge;
+  StarThermalCalibration? calibration;
+  bool _cancelCalibrationEntry = false;
+  bool _resumeAfterCalibration = false;
+  bool _calibrationRefreshPending = false;
+  final Future<void> Function(Uint8List) writeBytes;
   DateTime _lastFrame = DateTime.now();
   StarThermalController({
     required this.info,
     required this.onInfo,
     required this.onTemperature,
     required Future<void> Function(String) write,
+    required this.writeBytes,
     required Future<void> Function(int) setBaud,
     required int baud,
   }) {
@@ -74,6 +83,95 @@ class StarThermalController extends ChangeNotifier {
     );
   }
   String get serial => info['thermalModuleSerialNumber']?.toString() ?? '';
+
+  Future<StarThermalCalibration> beginCalibration(
+    void Function(String, double?) progress,
+  ) async {
+    if (busy || disposed) throw StateError('设备忙，请稍候');
+    busy = true;
+    _idle = Completer<void>();
+    error = null;
+    _resumeAfterCalibration = active;
+    _cancelCalibrationEntry = false;
+    _changed();
+    try {
+      if (active) await _stop();
+      _calibrationRefreshPending = _resumeAfterCalibration;
+      if (_cancelCalibrationEntry) throw CalibrationCancelled();
+      status = '正在进入 USB 校准';
+      final transport = bridge = UsbBridge(
+        write: writeBytes,
+        onChanged: _changed,
+      );
+      client.exclusiveFeed = transport.feed;
+      await transport.begin();
+      if (_cancelCalibrationEntry) throw CalibrationCancelled();
+      latestY16 = null;
+      fps = 0;
+      final root = await starthermalDirectory();
+      final session = calibration = StarThermalCalibration(
+        usb: transport,
+        directory: Directory(
+          '${root.path}/calibration/${deviceCacheKey(serial)}/${DateTime.now().microsecondsSinceEpoch}',
+        ),
+        serial: serial,
+        baud: client.baud,
+        onProgress: progress,
+      );
+      await session.initialize();
+      status = 'USB 校准中，实时热像已暂停';
+      _changed();
+      return session;
+    } catch (e) {
+      error = '$e';
+      if (bridge == null && !_calibrationRefreshPending) _releaseCalibration();
+      _changed();
+      rethrow;
+    }
+  }
+
+  void cancelCalibrationWork() {
+    _cancelCalibrationEntry = true;
+    calibration?.cancel();
+  }
+
+  void _releaseCalibration() {
+    calibration = null;
+    busy = false;
+    if (_idle?.isCompleted == false) _idle!.complete();
+    _idle = null;
+    _changed();
+  }
+
+  Future<void> endCalibration() async {
+    final transport = bridge;
+    if (disposed) return;
+    if (transport == null && !_calibrationRefreshPending) return;
+    status = '正在恢复热像和测温参数';
+    _changed();
+    // Failure leaves ownership intact so a retry cannot reuse a live buffer.
+    if (transport != null) {
+      if (transport.disconnected) {
+        transport.close();
+        client.exclusiveFeed = null;
+        bridge = null;
+        error = '模组已断开；校准会话失效，请重新连接并核对校准数据';
+        _releaseCalibration();
+        return;
+      }
+      await transport.end();
+      transport.close();
+      client.exclusiveFeed = null;
+      bridge = null;
+      _calibrationRefreshPending = true;
+    }
+    await client.drain();
+    await _refresh();
+    if (_resumeAfterCalibration && !disposed) await _start();
+    _calibrationRefreshPending = false;
+    _releaseCalibration();
+  }
+
   void _changed() {
     if (!disposed) notifyListeners();
   }
@@ -446,6 +544,8 @@ class StarThermalController extends ChangeNotifier {
     active = false;
     _heartbeat?.cancel();
     _worker?.dispose();
+    bridge?.close();
+    _releaseCalibration();
     client.close();
     super.dispose();
   }
