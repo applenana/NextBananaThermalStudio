@@ -31,6 +31,8 @@ import 'gallery_shell.dart';
 import 'photo_download_tab.dart' show photoTabRefreshTrigger;
 import 'realtime_tab.dart';
 import 'temperature_calibration_page.dart';
+import 'starthermal_calibration_page.dart';
+import '../starthermal/controller.dart';
 import 'temperature_alarm_ui.dart';
 import 'temperature_history_tab.dart';
 import 'widgets/window_title_bar.dart';
@@ -53,6 +55,8 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  // Preserve the local calibration session when switching responsive layouts.
+  final _settingsKey = GlobalKey<_SettingsPlaceholderState>();
   int _index = 0;
 
   AppState? _firmwareApp;
@@ -330,6 +334,27 @@ class _HomeShellState extends State<HomeShell> {
           padding: EdgeInsets.symmetric(horizontal: hPad),
           child: const TemperatureAlarmBanner(),
         ),
+        if (_index != 3)
+          Consumer<AppState>(
+            builder: (context, app, _) {
+              if (app.starthermal?.bridge == null) {
+                return const SizedBox.shrink();
+              }
+              return Padding(
+                padding: EdgeInsets.symmetric(horizontal: hPad),
+                child: Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.pause_circle_outline),
+                    title: const Text('星象模组校准中，实时热像已暂停'),
+                    trailing: TextButton(
+                      onPressed: () => _select(3),
+                      child: const Text('返回校准设置'),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
         Expanded(
           child: Padding(
             padding: EdgeInsets.fromLTRB(
@@ -340,11 +365,11 @@ class _HomeShellState extends State<HomeShell> {
             ),
             child: IndexedStack(
               index: _index,
-              children: const [
-                RealtimeTab(),
-                GalleryShell(),
-                TemperatureHistoryTab(),
-                _SettingsPlaceholder(),
+              children: [
+                const RealtimeTab(),
+                const GalleryShell(),
+                const TemperatureHistoryTab(),
+                _SettingsPlaceholder(key: _settingsKey),
               ],
             ),
           ),
@@ -725,12 +750,14 @@ class _NavItem extends StatelessWidget {
 }
 
 class _SettingsPlaceholder extends StatefulWidget {
-  const _SettingsPlaceholder();
+  const _SettingsPlaceholder({super.key});
   @override
   State<_SettingsPlaceholder> createState() => _SettingsPlaceholderState();
 }
 
 class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
+  StarCalibrationMode? _starMode;
+  StarThermalController? _starDevice;
   late final TextEditingController _wCtl;
   late final TextEditingController _hCtl;
 
@@ -777,6 +804,20 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final (star, _) = context.select<AppState, (StarThermalController?, bool)>(
+      (app) => (app.starthermal, app.starthermal?.busy ?? false),
+    );
+    if (_starMode != null && _starDevice != null) {
+      return StarThermalCalibrationWorkspace(
+        device: _starDevice!,
+        mode: _starMode!,
+        connected: identical(star, _starDevice),
+        onClose: () => setState(() {
+          _starMode = null;
+          _starDevice = null;
+        }),
+      );
+    }
     return SingleChildScrollView(
       padding: const EdgeInsets.all(4),
       child: Column(
@@ -895,6 +936,43 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
             subtitle: '通过两个或更多参考温点自动拟合增益与偏移，并保存到热成像设备',
             child: _TemperatureCalibrationControl(),
           ),
+          if (star != null) ...[
+            const SizedBox(height: 12),
+            _SettingsSection(
+              icon: Icons.tune_rounded,
+              title: '星象模组校准',
+              subtitle: 'NUC 两点增益与坏点维护 · 在设置内完成采集、审核与写入',
+              child: Column(
+                children: [
+                  for (final mode in StarCalibrationMode.values)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        mode == StarCalibrationMode.nuc
+                            ? Icons.gradient_rounded
+                            : Icons.grid_on_rounded,
+                      ),
+                      title: Text(
+                        mode == StarCalibrationMode.nuc ? 'NUC 两点校正' : '坏点校正',
+                      ),
+                      subtitle: Text(
+                        mode == StarCalibrationMode.nuc
+                            ? '采集低温与高温参考，预览并更新指定 K 图'
+                            : '检测异常像素，在图像与候选列表中审核位置',
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      enabled: !star.busy,
+                      onTap: star.busy
+                          ? null
+                          : () => setState(() {
+                              _starMode = mode;
+                              _starDevice = star;
+                            }),
+                    ),
+                ],
+              ),
+            ),
+          ],
           // 响应式断点 / 窗口尺寸 仅桌面可见 (Android 无窗口概念, NavigationRail 也并不适用).
           if (!Platform.isAndroid) ...[
             const SizedBox(height: 12),

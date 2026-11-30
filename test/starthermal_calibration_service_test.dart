@@ -131,6 +131,39 @@ void main() {
       expect(await File(service.backupPath!).readAsBytes(), before);
     },
   );
+  test(
+    'backup progress counts all pages with short reads before saving',
+    () async {
+      sensor.shortRead = 701;
+      final counts = <double>[];
+      final messages = <String>[];
+      final backup = StarThermalCalibration(
+        usb: sensor,
+        directory: dir,
+        serial: sensor.serial,
+        baud: 115200,
+        delay: (_) async {},
+        onProgress: (message, progress) {
+          messages.add(message);
+          if (message.startsWith('读取原始备份')) counts.add(progress!);
+        },
+      );
+      await backup.initialize();
+      expect(counts, isNotEmpty);
+      expect(counts.last, 1);
+      for (var i = 1; i < counts.length; i++) {
+        expect(counts[i], greaterThanOrEqualTo(counts[i - 1]));
+      }
+      final saving = messages.indexOf('保存备份并校验磁盘文件');
+      expect(
+        saving,
+        greaterThan(messages.indexOf('读取原始备份：153600 / 153600 字节')),
+      );
+      expect(messages.last, contains('已备份'));
+      expect(await File(backup.backupPath!).readAsBytes(), sensor.region);
+      expect(sensor.writes, 0);
+    },
+  );
   test('readback mismatch rolls back and verifies original data', () async {
     final original = Uint8List.fromList(sensor.region);
     sensor.corrupt = true;

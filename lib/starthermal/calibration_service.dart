@@ -70,7 +70,11 @@ class StarThermalCalibration {
     return bytes;
   }
 
-  Future<Uint8List> readPage(int page, int length) async {
+  Future<Uint8List> readPage(
+    int page,
+    int length, {
+    void Function(int)? onBytes,
+  }) async {
     _check();
     await usb.bulkWrite(pageCommand('GetArmParam=', [page, 0, length]));
     final output = BytesBuilder(copy: false);
@@ -82,6 +86,7 @@ class StarThermalCalibration {
       if (DateTime.now().isAfter(deadline)) throw TimeoutException('读取校准页超时');
       try {
         output.add(await usb.bulkRead((length - output.length).clamp(1, 4096)));
+        onBytes?.call(output.length);
       } on UsbBridgeException catch (e) {
         if (e.code != 'READ_TIMEOUT') rethrow;
         // The firmware retains the pending IN; the next read takes its result.
@@ -107,18 +112,23 @@ class StarThermalCalibration {
     throw TimeoutException('残帧清理超时');
   }
 
-  Future<Uint8List> readRegion() async {
+  Future<Uint8List> readRegion({void Function(int, int)? onBytes}) async {
     await stopAndDrain();
     final out = BytesBuilder(copy: false);
     for (final page in [0x012c, 0x0145, 0x015e]) {
-      final bytes = await readPage(page, 51201);
+      final bytes = await readPage(
+        page,
+        51201,
+        onBytes: (count) =>
+            onBytes?.call(out.length + count.clamp(0, 51200), kRegionBytes),
+      );
       out.add(Uint8List.sublistView(bytes, 0, 51200));
     }
     return out.takeBytes();
   }
 
   Future<void> initialize() async {
-    onProgress('读取模组身份及完整 K 区', null);
+    onProgress('核对模组身份及 K 图数量', null);
     identity = await readPage(0x01e9, 14);
     final actual = ascii
         .decode(identity!, allowInvalid: true)
@@ -131,9 +141,14 @@ class StarThermalCalibration {
       await readPage(0x01e8, 2),
     ).getInt16(0, Endian.little);
     if (mapCount < 1 || mapCount > 6) throw StateError('不支持的 K 图数：$mapCount');
-    baseline = await readRegion();
+    onProgress('读取模组原始 K 区备份', 0);
+    baseline = await readRegion(
+      onBytes: (received, total) =>
+          onProgress('读取原始备份：$received / $total 字节', received / total),
+    );
     validateRegion(baseline!, mapCount);
     await directory.create(recursive: true);
+    onProgress('保存备份并校验磁盘文件', null);
     await _saveBackup();
     onProgress('已备份 $mapCount 张 K 图，可以采集', 1);
   }

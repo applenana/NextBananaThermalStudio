@@ -61,4 +61,4 @@ Windows Release 构建通过（包含 CUDA/PFT 扩展包）；未运行 Flutter 
 
 ## NUC 与坏点校准扩展
 
-星象设备连接栏新增「NUC 校正」和「坏点校正」，通过固件 USB 透传 V1 执行原始模组读写。操作步骤、备份格式、异常恢复及测试入口见 [星象校准说明](starthermal_calibration.md)。
+星象设备在「设置 → 星象模组校准」提供独立的「NUC 两点校正」和「坏点校正」工作区，保留应用导航与连接栏，通过固件 USB 透传 V1 执行原始模组读写。操作步骤、备份格式、异常恢复及测试入口见 [星象校准说明](starthermal_calibration.md)。
