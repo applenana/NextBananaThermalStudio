@@ -111,6 +111,9 @@ class RenderParams {
   // ---- 双边滤波 (像素级抑噪, 保边) ----
   final bool bilateralEnabled;
 
+  /// Suppresses narrow row/column offsets in the rendered thermal image only.
+  final bool stripeSuppressionEnabled;
+
   /// 空间高斯 sigma (像素单位). 越大邻域越宽, 越平滑.
   final double bilateralSigmaSpatial;
 
@@ -166,6 +169,7 @@ class RenderParams {
     this.upsampleScale = 8,
     this.upsampleMethod = UpsampleMethod.bicubic,
     this.bilateralEnabled = true,
+    this.stripeSuppressionEnabled = false,
     this.bilateralSigmaSpatial = 1.5,
     this.bilateralSigmaIntensity = 1.5,
     this.colormapName = 'jet',
@@ -191,6 +195,7 @@ class RenderParams {
     int? upsampleScale,
     UpsampleMethod? upsampleMethod,
     bool? bilateralEnabled,
+    bool? stripeSuppressionEnabled,
     double? bilateralSigmaSpatial,
     double? bilateralSigmaIntensity,
     String? colormapName,
@@ -215,6 +220,8 @@ class RenderParams {
       upsampleScale: upsampleScale ?? this.upsampleScale,
       upsampleMethod: upsampleMethod ?? this.upsampleMethod,
       bilateralEnabled: bilateralEnabled ?? this.bilateralEnabled,
+      stripeSuppressionEnabled:
+          stripeSuppressionEnabled ?? this.stripeSuppressionEnabled,
       bilateralSigmaSpatial:
           bilateralSigmaSpatial ?? this.bilateralSigmaSpatial,
       bilateralSigmaIntensity:
@@ -249,6 +256,7 @@ class RenderParams {
     'upsampleScale': upsampleScale,
     'upsampleMethod': upsampleMethod.name,
     'bilateralEnabled': bilateralEnabled,
+    'stripeSuppressionEnabled': stripeSuppressionEnabled,
     'bilateralSigmaSpatial': bilateralSigmaSpatial,
     'bilateralSigmaIntensity': bilateralSigmaIntensity,
     'colormapName': colormapName,
@@ -298,6 +306,7 @@ class RenderParams {
       upsampleScale: (j['upsampleScale'] as num?)?.toInt() ?? 8,
       upsampleMethod: parseMethod(j['upsampleMethod'] as String?),
       bilateralEnabled: j['bilateralEnabled'] as bool? ?? true,
+      stripeSuppressionEnabled: j['stripeSuppressionEnabled'] as bool? ?? false,
       bilateralSigmaSpatial:
           (j['bilateralSigmaSpatial'] as num?)?.toDouble() ?? 1.5,
       bilateralSigmaIntensity:

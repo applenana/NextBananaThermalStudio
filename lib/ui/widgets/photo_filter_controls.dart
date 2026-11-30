@@ -10,12 +10,14 @@ class PhotoFilterControls extends StatelessWidget {
   final RenderParams params;
   final PhotoAiSession? ai;
   final int sourceWidth, sourceHeight;
+  final bool showStripeSuppression;
   final ValueChanged<RenderParams> onChanged;
   const PhotoFilterControls({
     super.key,
     this.ai,
     this.sourceWidth = 0,
     this.sourceHeight = 0,
+    this.showStripeSuppression = false,
     required this.params,
     required this.onChanged,
   });
@@ -79,6 +81,14 @@ class PhotoFilterControls extends StatelessWidget {
                 onSelected: (v) =>
                     onChanged(params.copyWith(bilateralEnabled: v)),
               ),
+              if (showStripeSuppression)
+                FilterChip(
+                  label: const Text('横竖纹抑制'),
+                  selected: params.stripeSuppressionEnabled,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (v) =>
+                      onChanged(params.copyWith(stripeSuppressionEnabled: v)),
+                ),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [

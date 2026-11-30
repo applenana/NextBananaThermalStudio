@@ -525,6 +525,7 @@ class AppState extends ChangeNotifier {
         renderParams = renderParams.copyWith(
           colormapName: 'plasma',
           bilateralEnabled: false,
+          stripeSuppressionEnabled: true,
           useCustomColors: false,
           upsampleScale: 2,
           thermalView: const ThermalViewParams(),

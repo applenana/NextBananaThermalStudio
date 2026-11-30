@@ -3003,6 +3003,23 @@ class _FilterSection extends StatelessWidget {
             ),
           ],
         ),
+        if (app.isStarThermal) ...[
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: _SwitchTile(
+                  label: '横竖纹抑制',
+                  value: p.stripeSuppressionEnabled,
+                  onChanged: (v) => app.updateRenderParams(
+                    p.copyWith(stripeSuppressionEnabled: v),
+                  ),
+                ),
+              ),
+              const Spacer(),
+            ],
+          ),
+        ],
         if (p.bilateralEnabled) ...[
           const SizedBox(height: 6),
           Row(

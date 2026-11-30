@@ -720,6 +720,7 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
     _photoParams = RenderParams(
       colormapName: kDefaultPhotoColormap,
       upsampleScale: context.read<AppState>().isStarThermal ? 2 : 8,
+      stripeSuppressionEnabled: context.read<AppState>().isStarThermal,
     );
     _photoThermalViewApplied = false;
   }
@@ -733,6 +734,7 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
       _photoParams = _photoParams.copyWith(
         upsampleScale: 2,
         bilateralEnabled: false,
+        stripeSuppressionEnabled: true,
         useCustomColors: false,
       );
       _photoThermalViewApplied = true;
@@ -1121,6 +1123,7 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
             ai: _ai,
             sourceWidth: dec!.srcW,
             sourceHeight: dec.srcH,
+            showStripeSuppression: dec.format == PhotoFormat.starthermalY16,
             params: _photoParams,
             onChanged: (v) => setState(() => _photoParams = v),
           ),

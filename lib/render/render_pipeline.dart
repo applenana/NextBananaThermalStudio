@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import '../fusion/fusion.dart';
 import 'bilateral.dart';
 import 'render_params.dart';
+import 'stripe_suppression.dart';
 import 'upsampler.dart';
 
 class RenderedFrame {
@@ -94,6 +95,12 @@ RenderedFrame renderPipeline({
     workingH = 32;
   }
 
+  // Keep the calibrated field for measurement and apply row/column correction
+  // to a separate display copy, matching the device's display-only behavior.
+  final displayField = params.stripeSuppressionEnabled
+      ? suppressThermalStripes(source: field, width: workingW, height: workingH)
+      : field;
+
   // -- 步骤 2: 上采样 (在温度空间, 数值更平滑) --
   final scale = params.upsampleScale.clamp(1, 32);
   final dstW = workingW * scale;
@@ -120,6 +127,30 @@ RenderedFrame renderPipeline({
           dstH: dstH,
           method: params.upsampleMethod,
         );
+  final displayUpField = identical(displayField, field)
+      ? upField
+      : thermalView.enabled
+      ? upsampleThermalView(
+          src: displayField,
+          srcW: workingW,
+          srcH: workingH,
+          dstW: dstW,
+          dstH: dstH,
+          scale: thermalView.scale,
+          xOffset: thermalView.xOffset,
+          yOffset: thermalView.yOffset,
+          method: params.upsampleMethod,
+        )
+      : scale == 1
+      ? Float32List.fromList(displayField)
+      : upsample(
+          src: displayField,
+          srcW: workingW,
+          srcH: workingH,
+          dstW: dstW,
+          dstH: dstH,
+          method: params.upsampleMethod,
+        );
 
   // -- 步骤 3: 归一化 (上采样后再算 min/max, 避免插值后超出原 range) --
   double mn = double.infinity, mx = -double.infinity;
@@ -136,20 +167,19 @@ RenderedFrame renderPipeline({
   final hi = maxOverride ?? mx;
   final span = (hi - lo).abs() < 1e-6 ? 1.0 : (hi - lo);
   final norm = Float32List(upField.length);
+  final displayNorm = identical(displayUpField, upField)
+      ? norm
+      : Float32List(upField.length);
   for (int i = 0; i < upField.length; i++) {
-    final n = (upField[i] - lo) / span;
-    norm[i] = n.isNaN
-        ? 0
-        : n < 0
-        ? 0
-        : n > 1
-        ? 1
-        : n;
+    norm[i] = _normalize(upField[i], lo, span);
+    if (!identical(displayNorm, norm)) {
+      displayNorm[i] = _normalize(displayUpField[i], lo, span);
+    }
   }
 
   // -- 步骤 4: colormap -> RGB --
   final thermalRgb = colorize(
-    normalized: norm,
+    normalized: displayNorm,
     width: dstW,
     height: dstH,
     colormapName: params.colormapName,
@@ -189,6 +219,13 @@ RenderedFrame renderPipeline({
     thermalColorScaleRgb: thermalColorScaleRgb,
     hasFiniteTemperatureData: hasFiniteTemperatureData,
   );
+}
+
+double _normalize(double value, double low, double span) {
+  final normalized = (value - low) / span;
+  if (normalized.isNaN || normalized < 0) return 0;
+  if (normalized > 1) return 1;
+  return normalized;
 }
 
 /// Rebuilds the device's logical 32x32 MLX square-view container from the

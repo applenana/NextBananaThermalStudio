@@ -1004,14 +1004,25 @@ class _DetailBodyState extends State<_DetailBody> {
       final r = await CapturePackageReader.open(widget.item.path);
       _reader = r;
       if (mounted) {
+        final isStarThermalFrame =
+            r.meta.thermalW == 120 && r.meta.thermalH == 90;
         if (r.meta.renderParams != null) {
           try {
             _params = RenderParams.fromJson(r.meta.renderParams!);
+            if (!r.meta.renderParams!.containsKey('stripeSuppressionEnabled')) {
+              _params = _params!.copyWith(
+                stripeSuppressionEnabled: isStarThermalFrame,
+              );
+            }
           } catch (_) {
-            _params = context.read<AppState>().renderParams;
+            _params = context.read<AppState>().renderParams.copyWith(
+              stripeSuppressionEnabled: isStarThermalFrame,
+            );
           }
         } else {
-          _params = context.read<AppState>().renderParams;
+          _params = context.read<AppState>().renderParams.copyWith(
+            stripeSuppressionEnabled: isStarThermalFrame,
+          );
         }
       }
       // Show the export default in the preview too; subsequent palette choices
@@ -2239,6 +2250,7 @@ class _DetailBodyState extends State<_DetailBody> {
             ai: isVideo ? null : _ai,
             sourceWidth: meta.thermalW,
             sourceHeight: meta.thermalH,
+            showStripeSuppression: meta.thermalW == 120 && meta.thermalH == 90,
             params: params,
             onChanged: (v) => setState(() => _params = v),
           ),
