@@ -28,11 +28,12 @@ import 'serial_port_info.dart';
 import 'windows_rx_buffer.dart';
 import 'desktop_serial_reader.dart';
 import 'identity_handshake.dart';
+import 'serial_search_job.dart';
 
 export 'serial_port_info.dart';
 
 class SerialService {
-  SerialService() {
+  SerialService({void Function(String)? onPhase}) : _onPhase = onPhase {
     if (Platform.isAndroid) {
       _android = AndroidSerialImpl();
       // 透传 Android 后端字节流到外层 controller, 让监听方无差别拿到数据.
@@ -44,6 +45,7 @@ class SerialService {
   }
 
   AndroidSerialImpl? _android;
+  final void Function(String)? _onPhase;
 
   SerialPort? _port;
   DesktopSerialReader? _reader;
@@ -121,13 +123,17 @@ class SerialService {
     if (Platform.isAndroid) {
       return _android!.open(name, baud: baud);
     }
+    // A timed-out discovery may still own a native handle in its worker.
+    await _searchJob?.cancel();
     await close();
+    _onPhase?.call('打开串口句柄');
     final p = SerialPort(name);
     if (!p.openReadWrite()) {
       throw SerialPortError('无法打开串口 $name');
     }
     _port = p;
     try {
+      _onPhase?.call('配置波特率与收发队列');
       final cfg = SerialPortConfig()
         ..baudRate = baud
         ..bits = 8
@@ -145,6 +151,7 @@ class SerialService {
       // GC finalizer 会二次释放同一 native handle, 造成闪退. 交给 GC.
 
       configureWindowsRxBuffer(p.address);
+      _onPhase?.call('启动串口接收线程');
       _reader = await DesktopSerialReader.open(p.address);
       _sub = _reader!.stream.listen(
         _byteCtrl.add,
@@ -198,6 +205,7 @@ class SerialService {
     } catch (_) {}
     _sub = null;
     try {
+      if (_reader != null) _onPhase?.call('等待串口接收线程退出');
       await _reader?.close();
     } catch (_) {}
     _reader = null;
@@ -205,6 +213,7 @@ class SerialService {
     _port = null;
     if (p != null) {
       try {
+        _onPhase?.call('关闭串口句柄');
         if (p.isOpen) p.close();
       } catch (_) {}
     }
@@ -328,16 +337,17 @@ class SerialService {
   /// 没找到返回 `(null, null)`.
   ///
   /// 探测顺序: 描述含 USB/CDC/ACM/BOARD 的端口优先, 其余端口兜底.
-  /// 每个端口最多耗时 [perPortTimeout].
+  /// 身份应答预算为 [perPortTimeout]，另留 5 秒打开/释放端口预算。
   ///
   /// 整个扫描通过 [Isolate.spawn] 跑在后台 isolate, 避免 libserialport 的
   /// 同步 FFI (openReadWrite / close 等) 卡住 UI 线程. 进度 / 结果通过
-  /// SendPort 回主线程, 失败兜底为主 isolate 串行探测.
+  /// SendPort 回主线程；失败不退回 UI isolate 执行阻塞式串口调用。
   static Future<({String? port, Map<String, dynamic>? info})>
   searchTargetDevice({
     int baud = 115200,
     Duration perPortTimeout = const Duration(milliseconds: 1500),
     void Function(String port)? onProbe,
+    void Function(String message)? onLog,
     Set<String>? allowedPorts,
   }) async {
     if (Platform.isAndroid) {
@@ -348,124 +358,46 @@ class SerialService {
         allowedPorts: allowedPorts,
       );
     }
-    // 枚举仍在主 isolate, 否则跨 isolate 的 SerialPortInfo 排序逻辑要复制一份.
-    final ports = listPorts()
-        .where(
-          (port) => allowedPorts == null || allowedPorts.contains(port.name),
-        )
-        .toList();
-    final ordered = <String>[
-      ...ports.where(_isLikelyTarget).map((e) => e.name),
-      ...ports.where((p) => !_isLikelyTarget(p)).map((e) => e.name),
-    ];
-    if (ordered.isEmpty) return (port: null, info: null);
-    final finished = _searchFinished = Completer<void>();
-    _searchCancelled = false;
-
-    final rp = ReceivePort();
-    final errorPort = ReceivePort();
-    final exitPort = ReceivePort();
-    final resultCompleter = Completer<Map<String, dynamic>?>();
-    final foundCompleter = Completer<String?>();
-
-    final progSub = rp.listen((msg) {
-      if (msg is SendPort) {
-        _currentSearchCommands = msg;
-        if (_searchCancelled) msg.send(null);
-      } else if (msg is String) {
-        onProbe?.call(msg);
-      } else if (msg is Map) {
-        // 结果消息: {'port': name, 'info': Map?}
-        final port = msg['port'];
-        final info = msg['info'];
-        if (!foundCompleter.isCompleted) {
-          foundCompleter.complete(port is String ? port : null);
-        }
-        if (!resultCompleter.isCompleted) {
-          resultCompleter.complete(
-            info is Map ? info.cast<String, dynamic>() : null,
-          );
-        }
-      }
-    });
-    final errSub = errorPort.listen((e) {
-      // ignore: avoid_print
-      print('[searchTargetDevice] isolate error: $e');
-      if (!foundCompleter.isCompleted) foundCompleter.complete(null);
-      if (!resultCompleter.isCompleted) resultCompleter.complete(null);
-    });
-    final exitSub = exitPort.listen((_) {
-      if (!foundCompleter.isCompleted) foundCompleter.complete(null);
-      if (!resultCompleter.isCompleted) resultCompleter.complete(null);
-    });
-
-    Isolate? isolate;
-    try {
-      isolate = await Isolate.spawn<_SearchArgs>(
+    final previous = _searchJob;
+    if (previous != null && !previous.released) {
+      throw StateError('上次串口探测尚未释放端口，请等待或拔插设备后重试；必要时重启上位机');
+    }
+    final job = _searchJob = SerialSearchJob(
+      probeBudget: perPortTimeout + const Duration(seconds: 5),
+      onProbe: onProbe,
+      onLog: onLog,
+    );
+    // Enumeration, opening, RX startup and disposal all stay in the worker.
+    // Keep job alive after a deadline until the worker confirms disposal.
+    unawaited(
+      job.whenReleased.then((_) {
+        if (identical(_searchJob, job)) _searchJob = null;
+      }),
+    );
+    return job.run((messages) async {
+      await Isolate.spawn<_SearchArgs>(
         _searchIsolateEntry,
         _SearchArgs(
-          ports: ordered,
+          allowedPorts: allowedPorts?.toList(),
           baud: baud,
           timeoutMs: perPortTimeout.inMilliseconds,
-          sendPort: rp.sendPort,
+          sendPort: messages,
         ),
-        onError: errorPort.sendPort,
-        onExit: exitPort.sendPort,
-        errorsAreFatal: false,
+        onError: messages,
+        onExit: messages,
       );
-      final foundPort = await foundCompleter.future;
-      final foundInfo = await resultCompleter.future;
-      if (_searchCancelled) {
-        return (port: null, info: null);
-      }
-      return (port: foundPort, info: foundInfo);
-    } catch (e) {
-      // ignore: avoid_print
-      print('[searchTargetDevice] spawn failed, fallback main isolate: $e');
-      // 兜底: 没法用 isolate 时退回主 isolate 串行扫描, 不至于完全没功能.
-      for (final name in ordered) {
-        if (_searchCancelled) break;
-        onProbe?.call(name);
-        final info = await _probeDeviceCore(
-          name,
-          baud: baud,
-          timeoutMs: perPortTimeout.inMilliseconds,
-        );
-        if (!_searchCancelled && info != null) return (port: name, info: info);
-      }
-      return (port: null, info: null);
-    } finally {
-      try {
-        isolate?.kill(priority: Isolate.immediate);
-      } catch (_) {}
-      _currentSearchCommands = null;
-      _searchCancelled = false;
-      await progSub.cancel();
-      await errSub.cancel();
-      await exitSub.cancel();
-      rp.close();
-      errorPort.close();
-      exitPort.close();
-      _searchFinished = null;
-      finished.complete();
-    }
+    });
   }
 
-  // Cooperative cancellation also waits for the reader isolate to exit.
-  static SendPort? _currentSearchCommands;
+  static SerialSearchJob? _searchJob;
   static IdentityHandshake? _activeSearchProbe;
-  static Completer<void>? _searchFinished;
   static bool _searchCancelled = false;
 
-  /// Cancel cooperatively and wait for the probe to close its native port.
-  /// Killing its isolate first would skip finally and leave the port occupied.
+  /// Wait for cooperative cleanup, with a bounded UI wait. The job retains
+  /// ownership after a timeout; never kill a worker holding a borrowed handle.
   static Future<void> cancelSearch() async {
     if (Platform.isAndroid) return AndroidSerialImpl.cancelSearch();
-    _searchCancelled = true;
-    _currentSearchCommands?.send(null);
-    _activeSearchProbe?.cancel();
-    await _searchFinished?.future;
-    if (_searchFinished == null) _searchCancelled = false;
+    await _searchJob?.cancel();
   }
 
   /// probeDevice 的纯实现, 不依赖任何 isolate-bound 资源, 可在主或子 isolate 调用.
@@ -473,24 +405,32 @@ class SerialService {
     String name, {
     required int baud,
     required int timeoutMs,
+    void Function(String)? onLog,
   }) async {
-    final service = SerialService();
+    final service = SerialService(
+      onPhase: (phase) => onLog?.call('$name：$phase'),
+    );
     try {
+      onLog?.call('$name：打开端口并启动接收');
       await service.open(name, baud: baud);
       final handshake = IdentityHandshake(
         bytes: service.bytesStream,
         write: service.writeAll,
         setBaud: service.setBaud,
         perBaudTimeout: Duration(milliseconds: timeoutMs),
+        onLog: (message) => onLog?.call('$name：$message'),
       );
       _activeSearchProbe = handshake;
       if (_searchCancelled) handshake.cancel();
       return (await handshake.run([baud]))?.info;
-    } catch (_) {
+    } catch (e) {
+      onLog?.call('$name：探测未完成：$e');
       return null;
     } finally {
       _activeSearchProbe = null;
+      onLog?.call('$name：停止接收并释放端口');
       await service.dispose();
+      onLog?.call('$name：端口已释放');
     }
   }
 }
@@ -500,12 +440,12 @@ class SerialService {
 // ============================================================
 
 class _SearchArgs {
-  final List<String> ports;
+  final List<String>? allowedPorts;
   final int baud;
   final int timeoutMs;
   final SendPort sendPort;
   const _SearchArgs({
-    required this.ports,
+    required this.allowedPorts,
     required this.baud,
     required this.timeoutMs,
     required this.sendPort,
@@ -519,22 +459,39 @@ Future<void> _searchIsolateEntry(_SearchArgs args) async {
     SerialService._activeSearchProbe?.cancel();
   });
   args.sendPort.send(commands.sendPort);
+  String? foundPort;
+  Map<String, dynamic>? foundInfo;
   try {
-    for (final name in args.ports) {
+    args.sendPort.send({'phase': '枚举串口'});
+    final ports = SerialService.listPorts()
+        .where(
+          (p) =>
+              args.allowedPorts == null || args.allowedPorts!.contains(p.name),
+        )
+        .toList();
+    final ordered = [
+      ...ports.where(SerialService._isLikelyTarget),
+      ...ports.where((p) => !SerialService._isLikelyTarget(p)),
+    ];
+    for (final port in ordered) {
       if (SerialService._searchCancelled) break;
-      args.sendPort.send(name); // 进度消息: 端口名
+      args.sendPort.send({'probe': port.name});
       final info = await SerialService._probeDeviceCore(
-        name,
+        port.name,
         baud: args.baud,
         timeoutMs: args.timeoutMs,
+        onLog: (message) => args.sendPort.send({'phase': message}),
       );
       if (!SerialService._searchCancelled && info != null) {
-        args.sendPort.send({'port': name, 'info': info});
-        return;
+        foundPort = port.name;
+        foundInfo = info;
+        break;
       }
     }
-    args.sendPort.send({'port': null, 'info': null});
   } finally {
     commands.close();
   }
+  // Only acknowledge release after successful cleanup. If disposal throws,
+  // onError/onExit leaves the caller's reservation intact instead of reopening.
+  args.sendPort.send({'done': true, 'port': foundPort, 'info': foundInfo});
 }

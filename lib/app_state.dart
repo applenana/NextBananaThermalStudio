@@ -343,66 +343,82 @@ class AppState extends ChangeNotifier {
     _log('info', '开始自动搜索热成像设备...');
     notifyListeners();
 
-    final preferences = await SharedPreferences.getInstance();
-    ({String? port, Map<String, dynamic>? info}) found = (
-      port: null,
-      info: null,
-    );
-    var foundBaud = baud;
-    final rates = {
-      if (Platform.isAndroid) baud,
-      preferences.getInt('starthermal.lastBaud') ??
-          preferences.getInt(
-            '${legacyStarThermalModel.toLowerCase()}.lastBaud',
-          ) ??
-          baud,
-      baud,
-      115200,
-      2000000,
-      921600,
-    };
-    for (final speed in rates) {
-      if (status != ConnectionStatus.scanning ||
-          searchGeneration != _searchGeneration) {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      ({String? port, Map<String, dynamic>? info}) found = (
+        port: null,
+        info: null,
+      );
+      var foundBaud = baud;
+      final rates = {
+        if (Platform.isAndroid) baud,
+        preferences.getInt('starthermal.lastBaud') ??
+            preferences.getInt(
+              '${legacyStarThermalModel.toLowerCase()}.lastBaud',
+            ) ??
+            baud,
+        baud,
+        115200,
+        2000000,
+        921600,
+      };
+      for (final speed in rates) {
+        if (status != ConnectionStatus.scanning ||
+            searchGeneration != _searchGeneration) {
+          return false;
+        }
+        found = await SerialService.searchTargetDevice(
+          baud: speed,
+          onLog: (message) {
+            if (!_disposed && searchGeneration == _searchGeneration) {
+              _log('info', message);
+            }
+          },
+          onProbe: (p) {
+            if (_disposed || searchGeneration != _searchGeneration) return;
+            _log('info', '探测 $p @ $speed ...');
+            notifyListeners();
+          },
+        );
+        if (searchGeneration != _searchGeneration) return false;
+        if (found.port != null) {
+          foundBaud = speed;
+          break;
+        }
+      }
+
+      if (found.port == null) {
+        status = ConnectionStatus.disconnected;
+        _log('warn', '未发现热成像设备（探测速率：${rates.join("、")}），请检查 USB 连接及授权');
+        notifyListeners();
         return false;
       }
-      found = await SerialService.searchTargetDevice(
-        baud: speed,
-        onProbe: (p) {
-          _log('info', '探测 $p @ $speed ...');
-          notifyListeners();
-        },
-      );
-      if (searchGeneration != _searchGeneration) return false;
-      if (found.port != null) {
-        foundBaud = speed;
-        break;
-      }
-    }
 
-    if (found.port == null) {
-      status = ConnectionStatus.disconnected;
-      _log('warn', '未发现热成像设备（探测速率：${rates.join("、")}），请检查 USB 连接及授权');
+      _log('info', '发现设备 @ ${found.port}, 准备连接');
       notifyListeners();
+      // 扫描隔中用户可能已手动连上, 这里二次判定, 避免反复抹去流.
+      if (status == ConnectionStatus.connected ||
+          status == ConnectionStatus.connecting) {
+        _log('info', '扫描期间已有连接动作, 放弃自动结果');
+        if (found.info != null) {
+          _absorbDeviceInfo(found.info!);
+          notifyListeners();
+        }
+        return status == ConnectionStatus.connected;
+      }
+      // The probe has released the port; this is a handoff, not a competing search.
+      status = ConnectionStatus.disconnected;
+      await connect(found.port!, baud: foundBaud);
+      return status == ConnectionStatus.connected;
+    } catch (e) {
+      if (!_disposed && searchGeneration == _searchGeneration) {
+        if (status == ConnectionStatus.scanning) {
+          status = ConnectionStatus.disconnected;
+        }
+        _log('err', '串口搜索失败：$e');
+      }
       return false;
     }
-
-    _log('info', '发现设备 @ ${found.port}, 准备连接');
-    notifyListeners();
-    // 扫描隔中用户可能已手动连上, 这里二次判定, 避免反复抹去流.
-    if (status == ConnectionStatus.connected ||
-        status == ConnectionStatus.connecting) {
-      _log('info', '扫描期间已有连接动作, 放弃自动结果');
-      if (found.info != null) {
-        _absorbDeviceInfo(found.info!);
-        notifyListeners();
-      }
-      return status == ConnectionStatus.connected;
-    }
-    // The probe has released the port; this is a handoff, not a competing search.
-    status = ConnectionStatus.disconnected;
-    await connect(found.port!, baud: foundBaud);
-    return status == ConnectionStatus.connected;
   }
 
   Future<void> connect(String portName, {int baud = 115200}) async {
@@ -412,6 +428,13 @@ class AppState extends ChangeNotifier {
     _connectInProgress = true;
     try {
       await _connect(portName, baud: baud);
+    } catch (e) {
+      if (!_disposed) {
+        if (status != ConnectionStatus.connected) {
+          status = ConnectionStatus.disconnected;
+        }
+        _log('err', '连接未开始：$e');
+      }
     } finally {
       _connectInProgress = false;
     }
@@ -546,7 +569,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> disconnect() async {
     ++_searchGeneration;
-    await SerialService.cancelSearch();
+    try {
+      await SerialService.cancelSearch();
+    } catch (e) {
+      if (!_disposed) _log('err', '停止搜索：$e');
+    }
     _userDisconnect = true;
     _stopReconnectLoop();
     await _teardownConnection(reason: '已断开串口');
@@ -2428,7 +2455,11 @@ class AppState extends ChangeNotifier {
     ++_searchGeneration;
     _identityHandshake?.cancel();
     _identityHandshake = null;
-    await SerialService.cancelSearch();
+    try {
+      await SerialService.cancelSearch();
+    } catch (_) {
+      // The search worker retains ownership until its native cleanup completes.
+    }
     realtimeAi.removeListener(_onRealtimeAiChanged);
     realtimeAi.dispose();
     _awaitingLegacyCalibration = false;
