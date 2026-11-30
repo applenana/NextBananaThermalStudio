@@ -5,6 +5,12 @@ import subprocess
 import zipfile
 
 
+# These repository-only files document calibration provenance or contain
+# parity-test data; they are not copied into the app. Release outputs are still
+# scanned recursively by the --release mode below.
+SOURCE_ONLY_EXCLUDED_DIRS = {'docs', 'test', 'integration_test', 'tools'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--release', type=Path)
@@ -19,7 +25,11 @@ def main():
         paths = subprocess.check_output(
             ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
             cwd=root).decode('utf-8').split('\0')
-        files = (root / p for p in set(paths) if p and (root / p).is_file())
+        files = (
+            root / p for p in set(paths)
+            if p and Path(p).parts[0] not in SOURCE_ONLY_EXCLUDED_DIRS
+            and (root / p).is_file()
+        )
     failed = []
     def contains_retired(stream):
         previous = b''

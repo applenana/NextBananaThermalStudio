@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'calibration_math.dart';
 
-/// Local display arithmetic from cb360_nuc_math.py; never changes device tables.
+/// Local display arithmetic for NUC previews; never changes device tables.
 List<int> applyNuc(
   List<int> source,
   List<int> reference,
