@@ -8,6 +8,7 @@ import 'dart:io' show Platform, HttpClient;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'starthermal/controller.dart';
+import 'starthermal/baud_settings.dart';
 import 'starthermal/protocol.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -366,24 +367,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final preferences = await SharedPreferences.getInstance();
       ({String? port, Map<String, dynamic>? info}) found = (
         port: null,
         info: null,
       );
-      var foundBaud = baud;
-      final rates = {
-        if (Platform.isAndroid) baud,
-        preferences.getInt('starthermal.lastBaud') ??
-            preferences.getInt(
-              '${legacyStarThermalModel.toLowerCase()}.lastBaud',
-            ) ??
-            baud,
-        baud,
-        115200,
-        2000000,
-        921600,
-      };
+      final probeBaud = baud;
+      var foundBaud = probeBaud;
+      final rates = {probeBaud, ...starThermalSupportedBauds};
       for (final speed in rates) {
         if (status != ConnectionStatus.scanning ||
             searchGeneration != _searchGeneration) {
@@ -430,7 +420,11 @@ class AppState extends ChangeNotifier {
       }
       // The probe has released the port; this is a handoff, not a competing search.
       status = ConnectionStatus.disconnected;
-      await connect(found.port!, baud: foundBaud);
+      await connect(
+        found.port!,
+        baud: foundBaud,
+        autoSelectBaud: baud == 115200 && isStarThermalInfo(found.info ?? {}),
+      );
       return status == ConnectionStatus.connected;
     } catch (e) {
       if (!_disposed && searchGeneration == _searchGeneration) {
@@ -446,13 +440,14 @@ class AppState extends ChangeNotifier {
   Future<void> connect(
     String portName, {
     int baud = 115200,
+    bool autoSelectBaud = false,
   }) => AppLog.run('host.device.connect', 'connect', () async {
     // Reserve the operation before its first await (scan cancellation or
     // disconnect), so repeated clicks cannot open/close the same handle twice.
     if (_disposed || _connectInProgress) return;
     _connectInProgress = true;
     try {
-      await _connect(portName, baud: baud);
+      await _connect(portName, baud: baud, autoSelectBaud: autoSelectBaud);
     } catch (e) {
       if (!_disposed) {
         if (status != ConnectionStatus.connected) {
@@ -465,7 +460,11 @@ class AppState extends ChangeNotifier {
     }
   });
 
-  Future<void> _connect(String portName, {required int baud}) async {
+  Future<void> _connect(
+    String portName, {
+    required int baud,
+    bool autoSelectBaud = false,
+  }) async {
     if (alarmModuleConnected && alarmModulePort == portName) {
       throw StateError('该串口已连接为 USB 蜂鸣器模块，请选择热成像设备端口');
     }
@@ -482,14 +481,16 @@ class AppState extends ChangeNotifier {
     final generation = ++_connectionGeneration;
     notifyListeners();
     try {
-      await _serial.open(portName, baud: baud);
+      final preferences = await SharedPreferences.getInstance();
+      final initialBaud = autoSelectBaud ? 115200 : baud;
+      await _serial.open(portName, baud: initialBaud);
       if (generation != _connectionGeneration) {
         await _serial.close();
         return;
       }
       currentPort = portName;
       _lastPort = portName;
-      _lastBaud = baud;
+      _lastBaud = initialBaud;
       _userDisconnect = false;
       _stopReconnectLoop();
 
@@ -511,7 +512,7 @@ class AppState extends ChangeNotifier {
         setBaud: _serial.setBaud,
         onLog: (message) => _log('info', '$portName：$message'),
       );
-      final rates = {baud, 115200, 2000000, 921600};
+      final rates = {initialBaud, ...starThermalSupportedBauds};
       final match = await handshake.run(rates);
       if (generation != _connectionGeneration) return;
       _identityHandshake = null;
@@ -522,6 +523,33 @@ class AppState extends ChangeNotifier {
       _lastBaud = match.baud;
       status = ConnectionStatus.connected;
       if (isStarThermalInfo(identity)) {
+        final serial =
+            (identity['thermalModuleSerialNumber'] ??
+                    identity['SerialNum'] ??
+                    identity['Serial'])
+                ?.toString();
+        final cachedBaud = serial == null || serial.isEmpty
+            ? null
+            : preferences.getInt('starthermal.qualifiedBaud.$serial');
+        final configuredMaxBaud = preferences.getInt(
+          starThermalMaxBaudPreferenceKey,
+        );
+        final maxAutoBaud =
+            starThermalMaxAutoBaudOptions.contains(configuredMaxBaud)
+            ? configuredMaxBaud!
+            : defaultStarThermalMaxAutoBaud;
+        final manualKey = serial == null || serial.isEmpty
+            ? null
+            : 'starthermal.manualBaud.$serial';
+        var manualBaud = manualKey == null
+            ? null
+            : preferences.getInt(manualKey);
+        if (manualBaud == null && !autoSelectBaud && initialBaud != 115200) {
+          manualBaud = initialBaud;
+          if (manualKey != null) {
+            await preferences.setInt(manualKey, manualBaud);
+          }
+        }
         final controller = StarThermalController(
           info: identity,
           onInfo: (value) {
@@ -538,10 +566,37 @@ class AppState extends ChangeNotifier {
           setBaud: (value) async {
             await _serial.setBaud(value);
             _lastBaud = value;
-            final prefs = await SharedPreferences.getInstance();
-            await prefs.setInt('starthermal.lastBaud', value);
           },
           baud: _lastBaud,
+          autoProbeBaud:
+              manualBaud == null && (autoSelectBaud || initialBaud == 115200),
+          maxAutoBaud: maxAutoBaud,
+          cachedBaud: cachedBaud,
+          manualBaud: manualBaud,
+          onBaudQualified: (result) async {
+            final sampleSummary = result.samples == 0
+                ? '无法切换到该速率'
+                : '${result.samples - result.failures}/${result.samples} 次完整响应';
+            _log(
+              result.stable ? 'info' : 'warn',
+              '波特率试探 ${result.baud}: $sampleSummary，'
+              '吞吐 ${result.bytesPerSecond.toStringAsFixed(0)} B/s',
+            );
+            if (result.stable && serial != null && serial.isNotEmpty) {
+              await preferences.setInt(
+                'starthermal.qualifiedBaud.$serial',
+                result.baud,
+              );
+            }
+          },
+          onManualBaudChanged: (value) async {
+            if (manualKey == null) return;
+            if (value == 115200) {
+              await preferences.remove(manualKey);
+            } else {
+              await preferences.setInt(manualKey, value);
+            }
+          },
         );
         starthermal = controller;
         thermalWidth = 120;
@@ -752,7 +807,11 @@ class AppState extends ChangeNotifier {
       if (_lastPort != null) {
         final ports = SerialService.listPorts().map((e) => e.name).toList();
         if (ports.contains(_lastPort)) {
-          await connect(_lastPort!, baud: _lastBaud);
+          await connect(
+            _lastPort!,
+            baud: _lastBaud,
+            autoSelectBaud: isStarThermalInfo(deviceInfo ?? {}),
+          );
           if (status == ConnectionStatus.connected) {
             _stopReconnectLoop();
             return;

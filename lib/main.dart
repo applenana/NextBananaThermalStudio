@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
 import 'app_state.dart';
+import 'starthermal/baud_settings.dart';
 import 'logging/app_log_service.dart';
 import 'render/mobile_ai_backend.dart';
 import 'temperature/temperature_history_store.dart';
@@ -35,6 +36,7 @@ const bool _defaultConsoleExpanded = true;
 const int _defaultWindowW = 1280;
 const int _defaultWindowH = 820;
 const int _defaultTemperatureRecordIntervalMs = 1000;
+const int _defaultMaxDeviceBaud = defaultStarThermalMaxAutoBaud;
 
 const String _kThemeMode = 'theme_mode'; // int: 0 system / 1 light / 2 dark
 const String _kUiScale = 'ui_scale';
@@ -44,6 +46,14 @@ const String _kPhotoDownloadDir = 'photo_download_dir';
 const String _kWindowW = 'window_w';
 const String _kWindowH = 'window_h';
 const String _kTemperatureRecordIntervalMs = 'temperature_record_interval_ms';
+const String _kMaxDeviceBaud = starThermalMaxBaudPreferenceKey;
+
+const List<int> appMaxDeviceBaudOptions = starThermalMaxAutoBaudOptions;
+
+/// 星象设备自动试探的最高速率；连接栏手动起始速率与此设置独立。
+final ValueNotifier<int> appMaxDeviceBaud = ValueNotifier<int>(
+  _defaultMaxDeviceBaud,
+);
 
 /// 全局主题模式. 在 Header 的切换按钮里直接读写.
 final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(
@@ -108,6 +118,16 @@ Future<void> setPhotoDownloadDir(String? path) async {
   }
 }
 
+/// 持久化星象设备自动波特率试探上限。
+Future<void> setMaxDeviceBaud(int baud) async {
+  if (!appMaxDeviceBaudOptions.contains(baud)) {
+    throw ArgumentError.value(baud, 'baud', '不支持的设备最高波特率');
+  }
+  appMaxDeviceBaud.value = baud;
+  final prefs = _prefs ?? await SharedPreferences.getInstance();
+  await prefs.setInt(_kMaxDeviceBaud, baud);
+}
+
 /// 持久化实时温度记录频率。允许 100 ms ~ 60 s。
 Future<void> setTemperatureRecordInterval(int milliseconds) async {
   final safe = milliseconds.clamp(100, 60000);
@@ -156,6 +176,13 @@ Future<void> _loadPersistedSettings() async {
   // 控制台展开
   final ce = prefs.getBool(_kConsoleExpanded);
   if (ce != null) appConsoleExpanded.value = ce;
+
+  // 星象设备自动试探上限
+  final maxDeviceBaud = prefs.getInt(_kMaxDeviceBaud);
+  if (maxDeviceBaud != null &&
+      appMaxDeviceBaudOptions.contains(maxDeviceBaud)) {
+    appMaxDeviceBaud.value = maxDeviceBaud;
+  }
 
   // 下载路径
   final pd = prefs.getString(_kPhotoDownloadDir);
@@ -231,12 +258,14 @@ Future<void> resetAllSettings() async {
   await prefs.remove(_kWindowW);
   await prefs.remove(_kWindowH);
   await prefs.remove(_kTemperatureRecordIntervalMs);
+  await prefs.remove(_kMaxDeviceBaud);
   await AppFontController.instance.reset();
 
   appThemeMode.value = _defaultThemeMode;
   appUiScale.value = _defaultUiScale;
   appWideBreakpoint.value = _defaultWideBreakpoint;
   appConsoleExpanded.value = _defaultConsoleExpanded;
+  appMaxDeviceBaud.value = _defaultMaxDeviceBaud;
   appPhotoDownloadDir.value = null;
   TemperatureRecorder.instance.setSampleInterval(
     const Duration(milliseconds: _defaultTemperatureRecordIntervalMs),

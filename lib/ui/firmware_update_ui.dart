@@ -10,6 +10,7 @@ import '../firmware/android_uf2_flasher.dart';
 import '../firmware/firmware_update.dart';
 import '../firmware/firmware_update_service.dart';
 import '../serial/serial_service.dart';
+import '../starthermal/baud_settings.dart';
 import '../update/app_update.dart' show AppVersion;
 import 'banana_toast.dart';
 
@@ -609,7 +610,7 @@ class _StarThermalRescueOtaDialogState
                   labelText: '设备当前波特率',
                   border: OutlineInputBorder(),
                 ),
-                items: const [115200, 921600, 2000000]
+                items: starThermalSupportedBauds
                     .map(
                       (baud) => DropdownMenuItem(
                         value: baud,

@@ -42,6 +42,7 @@ import 'app_update_ui.dart';
 import 'ai_runtime_install_ui.dart';
 import '../render/mobile_ai_backend.dart';
 import 'firmware_update_ui.dart';
+import 'serial_settings_ui.dart';
 import '../app_state.dart';
 import '../firmware/firmware_update.dart';
 import '../firmware/firmware_update_service.dart';
@@ -917,6 +918,13 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
           ),
           const SizedBox(height: 12),
           const _SettingsSection(
+            icon: Icons.speed_rounded,
+            title: '设备最高波特率',
+            subtitle: '限制星象设备自动速率试探的上限，降低高速链路不稳定时的断连风险',
+            child: DeviceMaxBaudSettingsControl(),
+          ),
+          const SizedBox(height: 12),
+          const _SettingsSection(
             icon: Icons.font_download_outlined,
             title: '界面字体',
             subtitle: '读取设备已安装字体并立即应用，Windows 与 Android 设置独立持久化',
@@ -1151,6 +1159,13 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
           ),
           const SizedBox(height: 12),
           const _SettingsSection(
+            icon: Icons.receipt_long_outlined,
+            title: '日志导出',
+            subtitle: '导出包含串口连接与速率探测记录的上位机总日志',
+            child: HostLogExportControl(),
+          ),
+          const SizedBox(height: 12),
+          const _SettingsSection(
             icon: Icons.developer_board_rounded,
             title: '设备固件',
             subtitle: '自动识别双光型号、检查版本，并在 Windows 上完成校验、烧录、重连与版本回读',
@@ -1207,7 +1222,7 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
             icon: Icons.restore_rounded,
             title: '恢复出厂设置',
             subtitle:
-                '一键重置所有设置 (主题 / 字体 / 缩放 / 断点 / 控制台 / 下载路径 / 软件与固件更新 / 窗口尺寸)',
+                '一键重置所有设置 (主题 / 字体 / 缩放 / 断点 / 设备最高波特率 / 控制台 / 下载路径 / 软件与固件更新 / 窗口尺寸)',
             child: const _ResetSettingsControl(),
           ),
           const SizedBox(height: 12),

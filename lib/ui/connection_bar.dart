@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../app_state.dart';
 import '../main.dart' show appConnectionBarExpanded;
 import '../serial/serial_service.dart';
+import '../starthermal/baud_settings.dart';
 import 'starthermal_controls.dart';
 
 class ConnectionBar extends StatefulWidget {
@@ -77,7 +78,7 @@ class _ConnectionBarState extends State<ConnectionBar> {
       isDense: true,
       items:
           (device != null
-                  ? const [115200, 921600, 2000000]
+                  ? starThermalSupportedBauds
                   : const [
                       9600,
                       19200,
@@ -387,20 +388,18 @@ class _ConnectionBarState extends State<ConnectionBar> {
                 ),
               ],
             ),
-            ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 12,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  const Text('波特率'),
-                  _baudSelector(app),
-                  if (app.starthermal != null)
-                    StarThermalControls(device: app.starthermal!),
-                ],
-              ),
-            ],
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text('波特率'),
+                _baudSelector(app),
+                if (app.starthermal != null)
+                  StarThermalControls(device: app.starthermal!),
+              ],
+            ),
             // 设备信息行 (默认折叠, 已连接且有信息时显示展开按钮)
             if (hasDeviceInfo) ...[
               const SizedBox(height: 6),

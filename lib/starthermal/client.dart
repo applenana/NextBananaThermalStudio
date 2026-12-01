@@ -2,6 +2,7 @@ import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'protocol.dart';
+import 'baud_settings.dart';
 
 class DeviceApiError implements Exception {
   final String code;
@@ -14,6 +15,20 @@ class DeviceApiError implements Exception {
 class SessionChanged implements Exception {
   @override
   String toString() => '设备会话已改变，请重新获取参数及照片';
+}
+
+class BaudQualification {
+  const BaudQualification({
+    required this.baud,
+    required this.stable,
+    required this.samples,
+    required this.failures,
+    required this.bytesPerSecond,
+  });
+
+  final int baud, samples, failures;
+  final bool stable;
+  final double bytesPerSecond;
 }
 
 class StarThermalClient {
@@ -107,8 +122,9 @@ class StarThermalClient {
         _lastByte = DateTime.now();
         try {
           while (DateTime.now().difference(_lastByte).inMilliseconds < 300) {
-            if (DateTime.now().isAfter(deadline))
+            if (DateTime.now().isAfter(deadline)) {
               throw TimeoutException('串口未恢复空闲');
+            }
             await Future<void>.delayed(const Duration(milliseconds: 40));
           }
         } finally {
@@ -190,7 +206,7 @@ class StarThermalClient {
     'device.starthermal.protocol.changeBaud',
     'changeBaud',
     () async {
-      if (![115200, 921600, 2000000].contains(target)) {
+      if (!starThermalSupportedBauds.contains(target)) {
         throw ArgumentError('不支持的速率');
       }
       final previous = baud;
@@ -218,6 +234,44 @@ class StarThermalClient {
     },
   );
 
+  Future<BaudQualification> qualifyBaud(int target, {int samples = 8}) async {
+    try {
+      await changeBaud(target);
+    } catch (_) {
+      return BaudQualification(
+        baud: target,
+        stable: false,
+        samples: 0,
+        failures: 1,
+        bytesPerSecond: 0,
+      );
+    }
+    final started = DateTime.now();
+    var receivedBytes = 0;
+    var failures = 0;
+    for (var i = 0; i < samples; i++) {
+      try {
+        final response = await once('GetSysInfo');
+        if (!isStarThermalInfo(response.object)) {
+          throw const FormatException('设备身份响应不完整');
+        }
+        receivedBytes += (response.header['jsonLength'] as int?) ?? 0;
+      } catch (_) {
+        failures++;
+        _parser.reset();
+        break;
+      }
+    }
+    final elapsed = DateTime.now().difference(started).inMicroseconds;
+    return BaudQualification(
+      baud: target,
+      stable: failures == 0,
+      samples: samples,
+      failures: failures,
+      bytesPerSecond: elapsed == 0 ? 0 : receivedBytes * 1000000 / elapsed,
+    );
+  }
+
   Future<void> stop() =>
       AppLog.run('device.starthermal.protocol.stop', 'stop', () async {
         if (closed) return;
@@ -225,8 +279,9 @@ class StarThermalClient {
         streaming = false;
         await drain();
         final info = await once('GetSysInfo');
-        if (info.object['y16Stream']?['active'] != false)
+        if (info.object['y16Stream']?['active'] != false) {
           throw StateError('推流未停止');
+        }
       });
 
   void close() {

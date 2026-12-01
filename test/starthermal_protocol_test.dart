@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:banana_thermal/starthermal/protocol.dart';
 import 'package:banana_thermal/starthermal/client.dart';
-import 'package:banana_thermal/starthermal/cache.dart';
 
 Uint8List response(
   String api,
@@ -208,6 +207,103 @@ void main() {
       throwsA(isA<SessionChanged>()),
     );
     expect(requests, 1);
+    c.close();
+  });
+  test(
+    'baud qualification requires complete consecutive sysinfo responses',
+    () async {
+      var hostBaud = 115200;
+      var deviceBaud = 115200;
+      var sysinfoRequests = 0;
+      late StarThermalClient c;
+      c = StarThermalClient(
+        baud: 115200,
+        setHostBaud: (baud) async => hostBaud = baud,
+        onStream: (_) {},
+        write: (line) async {
+          final command = line.trim();
+          if (command == 'SetBaud 921600') {
+            deviceBaud = 921600;
+            c.feed(response('SetBaud', {'baud': 921600, 'active': false}));
+          } else if (command == 'GetBaud') {
+            c.feed(response('GetBaud', {'baud': deviceBaud, 'active': false}));
+          } else if (command == 'GetSysInfo') {
+            sysinfoRequests++;
+            c.feed(
+              response('GetSysInfo', {
+                'deviceModel': 'StarThermal',
+                'protocolVersion': 2,
+              }),
+            );
+          }
+        },
+      );
+      final result = await c.qualifyBaud(921600, samples: 4);
+      expect(result.stable, isTrue);
+      expect(result.samples, 4);
+      expect(result.failures, 0);
+      expect(result.bytesPerSecond, greaterThanOrEqualTo(0));
+      expect(sysinfoRequests, 4);
+      expect(hostBaud, 921600);
+      c.close();
+    },
+  );
+  test('all supported custom baud rates can be selected', () async {
+    var deviceBaud = 115200;
+    var hostBaud = 115200;
+    late StarThermalClient c;
+    c = StarThermalClient(
+      baud: 115200,
+      setHostBaud: (baud) async => hostBaud = baud,
+      onStream: (_) {},
+      write: (line) async {
+        final command = line.trim();
+        if (command.startsWith('SetBaud ')) {
+          deviceBaud = int.parse(command.substring('SetBaud '.length));
+          c.feed(response('SetBaud', {'baud': deviceBaud, 'active': false}));
+        } else if (command == 'GetBaud') {
+          c.feed(response('GetBaud', {'baud': deviceBaud, 'active': false}));
+        }
+      },
+    );
+    for (final rate in [921600, 1000000, 1500000, 1850000, 2000000, 115200]) {
+      await c.changeBaud(rate);
+      expect(deviceBaud, rate);
+      expect(hostBaud, rate);
+    }
+    await expectLater(c.changeBaud(460800), throwsArgumentError);
+    c.close();
+  });
+  test('baud qualification stops at the first corrupt response', () async {
+    var deviceBaud = 115200;
+    var sysinfoRequests = 0;
+    late StarThermalClient c;
+    c = StarThermalClient(
+      baud: 115200,
+      setHostBaud: (_) async {},
+      onStream: (_) {},
+      write: (line) async {
+        final command = line.trim();
+        if (command == 'SetBaud 921600') {
+          deviceBaud = 921600;
+          c.feed(response('SetBaud', {'baud': 921600, 'active': false}));
+        } else if (command == 'GetBaud') {
+          c.feed(response('GetBaud', {'baud': deviceBaud, 'active': false}));
+        } else if (command == 'GetSysInfo') {
+          sysinfoRequests++;
+          final bytes = response('GetSysInfo', {
+            'deviceModel': 'StarThermal',
+            'protocolVersion': 2,
+          });
+          bytes[bytes.length - 1] ^= 1;
+          c.feed(bytes);
+        }
+      },
+    );
+    final result = await c.qualifyBaud(921600, samples: 4);
+    expect(result.stable, isFalse);
+    expect(result.failures, 1);
+    expect(sysinfoRequests, 1);
     c.close();
   });
   test('curve content mutation invalidates same-SN cached collection', () {

@@ -15,6 +15,7 @@ import 'stream_worker.dart';
 import 'temperature_context.dart';
 import 'usb_bridge.dart';
 import 'calibration_service.dart';
+import 'baud_settings.dart';
 
 class SavedCbPhoto {
   final String path, id, serial;
@@ -66,6 +67,12 @@ class StarThermalController extends ChangeNotifier {
   bool _resumeAfterCalibration = false;
   bool _calibrationRefreshPending = false;
   final Future<void> Function(Uint8List) writeBytes;
+  final bool autoProbeBaud;
+  final int maxAutoBaud;
+  final int? cachedBaud;
+  final int? manualBaud;
+  final Future<void> Function(BaudQualification)? onBaudQualified;
+  final Future<void> Function(int)? onManualBaudChanged;
   DateTime _lastFrame = DateTime.now();
   StarThermalController({
     required this.info,
@@ -75,6 +82,12 @@ class StarThermalController extends ChangeNotifier {
     required this.writeBytes,
     required Future<void> Function(int) setBaud,
     required int baud,
+    this.autoProbeBaud = false,
+    this.maxAutoBaud = defaultStarThermalMaxAutoBaud,
+    this.cachedBaud,
+    this.manualBaud,
+    this.onBaudQualified,
+    this.onManualBaudChanged,
   }) {
     client = StarThermalClient(
       write: write,
@@ -132,8 +145,9 @@ class StarThermalController extends ChangeNotifier {
         return session;
       } catch (e) {
         error = '$e';
-        if (bridge == null && !_calibrationRefreshPending)
+        if (bridge == null && !_calibrationRefreshPending) {
           _releaseCalibration();
+        }
         _changed();
         rethrow;
       }
@@ -218,10 +232,37 @@ class StarThermalController extends ChangeNotifier {
   }
 
   Future<void> initialize() => _operation(() async {
-    await client.changeBaud(2000000);
+    if (manualBaud != null) {
+      await client.changeBaud(manualBaud!);
+    } else if (autoProbeBaud) {
+      await _selectStableBaud();
+    }
     await _refresh();
     await _start();
   });
+
+  Future<void> _selectStableBaud() async {
+    final candidates = starThermalAutoBaudCandidates(maxAutoBaud);
+    var selected = 115200;
+    if (isCachedStarThermalBaudAllowed(cachedBaud, maxAutoBaud)) {
+      final cached = await client.qualifyBaud(cachedBaud!, samples: 1);
+      if (cached.stable) {
+        selected = cached.baud;
+        await onBaudQualified?.call(cached);
+        return;
+      }
+      await client.changeBaud(115200);
+    }
+    for (final candidate in candidates) {
+      final result = await client.qualifyBaud(candidate);
+      await onBaudQualified?.call(result);
+      if (!result.stable) {
+        await client.changeBaud(selected);
+        break;
+      }
+      selected = candidate;
+    }
+  }
 
   Future<void> _readInfo() async {
     info = (await client.request('GetSysInfo')).object;
@@ -331,6 +372,7 @@ class StarThermalController extends ChangeNotifier {
     final resume = active;
     if (active) await _stop();
     await client.changeBaud(baud);
+    await onManualBaudChanged?.call(baud);
     if (resume) await _start();
   });
   Future<void> toggleStream() => _operation(() async {

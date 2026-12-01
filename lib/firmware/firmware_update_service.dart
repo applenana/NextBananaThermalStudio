@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../serial/serial_service.dart';
+import '../starthermal/baud_settings.dart';
 import '../update/app_update.dart' show AppVersion, githubProxyUri;
 import 'android_uf2_flasher.dart';
 import 'firmware_update.dart';
@@ -1009,8 +1010,7 @@ class FirmwareUpdateService {
     if (!release.isStarThermal || release.prerelease) {
       throw StateError('救援 OTA 只允许使用星像正式固件');
     }
-    if (port.trim().isEmpty ||
-        !const {115200, 921600, 2000000}.contains(baud)) {
+    if (port.trim().isEmpty || !starThermalSupportedBauds.contains(baud)) {
       throw ArgumentError('救援串口或波特率无效');
     }
     if (snapshot.value.busy) throw StateError('已有固件烧录任务正在进行');
