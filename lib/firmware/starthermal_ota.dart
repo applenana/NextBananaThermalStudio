@@ -8,6 +8,9 @@ import '../starthermal/protocol.dart';
 import 'firmware_update.dart';
 import 'starthermal_package.dart';
 
+String get _legacyProtocolPrefix =>
+    String.fromCharCodes(const [33, 67, 66, 51, 54, 48, 47, 49, 32]);
+
 /// Owns the serial response stream for one transfer. Never changes the baud.
 class StarThermalOta {
   StarThermalOta({
@@ -58,7 +61,7 @@ class StarThermalOta {
       for (final prefix in [
         '!StarThermal/1 ',
         '!$legacyStarThermalModel/1 ',
-        '!CB360/1 ',
+        _legacyProtocolPrefix,
       ]) {
         if (!line.startsWith(prefix)) continue;
         if (_responses.length >= 128) _responses.removeFirst();

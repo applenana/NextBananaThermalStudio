@@ -166,6 +166,13 @@ void extractAiRuntime(String zip, String destination, int expanded, int count) {
   }
 }
 
+Future<void> _extractAiRuntimeInIsolate(
+  String zip,
+  String destination,
+  int expanded,
+  int count,
+) => Isolate.run(() => extractAiRuntime(zip, destination, expanded, count));
+
 class AiInstallState {
   const AiInstallState(
     this.message, {
@@ -475,9 +482,7 @@ $gpu = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Na
       await payload.create();
       final zipPath = zip.path, payloadPath = payload.path;
       final expanded = info.expandedBytes, count = info.fileCount;
-      await Isolate.run(
-        () => extractAiRuntime(zipPath, payloadPath, expanded, count),
-      );
+      await _extractAiRuntimeInIsolate(zipPath, payloadPath, expanded, count);
       if (!PhotoAiRuntime.completeAt(payload.path)) {
         throw StateError('运行包缺少必要文件');
       }
