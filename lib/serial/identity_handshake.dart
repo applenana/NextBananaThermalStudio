@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import '../starthermal/protocol.dart';
+import 'serial_trace.dart';
 
 class SerialIdentity {
   const SerialIdentity(this.baud, this.info);
@@ -55,9 +56,24 @@ class IdentityHandshake {
     String? parseError;
     var streamDetected = false;
     var streamTail = <int>[];
+    SerialTrace? capture;
+    var traceContext = '';
+    void flushTrace() {
+      final log = onLog;
+      if (log != null) capture?.emit(traceContext, log);
+      capture = null;
+    }
+
+    Future<void> send(String command, int baud) async {
+      final data = Uint8List.fromList(command.codeUnits);
+      onLog?.call('TX baud=$baud ${formatSerialBytes(data)}');
+      await write(data);
+    }
+
     final subscription = bytes.listen(
       (data) {
         received += data.length;
+        capture?.add(data);
         // Recognize the bounded Y16 frame header across USB packet boundaries.
         // Only stop streaming after seeing this signature; legacy devices get
         // identity queries alone.
@@ -98,16 +114,21 @@ class IdentityHandshake {
         parseError = null;
         streamDetected = false;
         streamTail = [];
+        capture = SerialTrace();
+        traceContext = 'RX baud=$baud settle';
         await setBaud(baud);
         // Let USB/UART reconfiguration and old-rate bytes settle first.
         await Future<void>.delayed(settleTime);
         _checkActive();
         for (var attempt = 1; attempt <= 3; attempt++) {
           _checkActive();
+          flushTrace();
+          capture = SerialTrace();
+          traceContext = 'RX baud=$baud identity attempt=$attempt/3';
           if (streamDetected) {
             _probe = null;
             onLog?.call('$baud bps 检测到残留热像推流，停止推流后重新查询');
-            await write(Uint8List.fromList('\nStopY16Stream\n'.codeUnits));
+            await send('\nStopY16Stream\n', baud);
             await Future<void>.delayed(settleTime);
             _checkActive();
             streamDetected = false;
@@ -123,11 +144,12 @@ class IdentityHandshake {
           onLog?.call('等待设备身份应答：$baud bps（$attempt/3）');
           // A wrong-rate probe can leave firmware discarding until newline.
           // The leading newline clears that state before the actual command.
-          await write(Uint8List.fromList('\nGetSysInfo\n'.codeUnits));
+          await send('\nGetSysInfo\n', baud);
           final info = await response;
           _checkActive();
           if (info != null) return SerialIdentity(baud, info);
         }
+        flushTrace();
         onLog?.call(
           '$baud bps 探测超时：${received == 0 ? '未收到字节' : '收到 $received 字节，但无有效身份应答'}'
           '${parseError == null ? '' : '（$parseError）'}',
@@ -135,6 +157,7 @@ class IdentityHandshake {
       }
       return null;
     } finally {
+      flushTrace();
       _probe = null;
       _wake();
       _pending = null;

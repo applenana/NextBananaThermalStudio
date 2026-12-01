@@ -6,7 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// One JSONL file shared by application modules, retained across launches.
-/// Never call from per-frame render callbacks or log binary payloads.
+/// Never call from per-frame render callbacks. Serial command diagnostics may
+/// include bounded head/tail byte samples, never continuous image payloads.
 class AppLogService {
   AppLogService({
     Directory? rootDirectory,

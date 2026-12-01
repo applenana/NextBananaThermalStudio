@@ -167,20 +167,27 @@ class SerialService {
     if (Platform.isAndroid) return _android!.setBaud(baud);
     final port = _port;
     if (port == null || !port.isOpen) throw StateError('串口未打开');
-    if (port.config.baudRate == baud) return;
+    if (port.config.baudRate == baud && _reader != null) return;
     // Wait for the cooperative RX isolate to exit before reconfiguring the
     // handle: libserialport can otherwise report a negative read length from
     // the in-flight operation and terminate its reader isolate silently.
     await _sub?.cancel();
     await _reader?.close();
-    final config = port.config;
-    config.baudRate = baud;
-    port.config = config;
-    _reader = await DesktopSerialReader.open(port.address);
-    _sub = _reader!.stream.listen(
-      _byteCtrl.add,
-      onError: (e) => _byteCtrl.addError(e),
-    );
+    _sub = null;
+    _reader = null;
+    try {
+      final config = port.config;
+      config.baudRate = baud;
+      port.config = config;
+    } finally {
+      // A rejected driver setting must not leave RX stopped: recovery needs
+      // to receive confirmations even when the old config remained unchanged.
+      _reader = await DesktopSerialReader.open(port.address);
+      _sub = _reader!.stream.listen(
+        _byteCtrl.add,
+        onError: (e) => _byteCtrl.addError(e),
+      );
+    }
   }
 
   Future<void> writeAll(Uint8List bytes) async {
@@ -355,6 +362,7 @@ class SerialService {
         baud: baud,
         perPortTimeout: perPortTimeout,
         onProbe: onProbe,
+        onLog: onLog,
         allowedPorts: allowedPorts,
       );
     }

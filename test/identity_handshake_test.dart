@@ -19,6 +19,35 @@ Uint8List reply(String api, Map<String, dynamic> body, {bool corrupt = false}) {
 }
 
 void main() {
+  test(
+    'failed identity logs exact incoming bytes and the sent query',
+    () async {
+      final bytes = StreamController<Uint8List>(sync: true);
+      addTearDown(bytes.close);
+      final messages = <String>[];
+      final handshake = IdentityHandshake(
+        bytes: bytes.stream,
+        settleTime: Duration.zero,
+        perBaudTimeout: const Duration(milliseconds: 30),
+        onLog: messages.add,
+        setBaud: (_) async {},
+        write: (_) async {
+          bytes.add(Uint8List.fromList([0x00, 0xff, 0x41, 0x0d, 0x0a]));
+          bytes.add(reply('GetSysInfo', identity, corrupt: true));
+        },
+      );
+      expect(await handshake.run([921600]), isNull);
+      final log = messages.join('\n');
+      expect(log, contains('TX baud=921600'));
+      expect(log, contains(r'\nGetSysInfo\n'));
+      expect(log, contains('HEX=[00 FF 41 0D 0A'));
+      expect(log, contains(r'\x00\xFFA\r\n'));
+      expect(log, contains('expected=00000000'));
+      expect(log, contains('actual='));
+      expect(log, contains('identity attempt=3/3'));
+    },
+  );
+
   test('coalesced stale response does not hide the identity response', () {
     expect(
       IdentityProbe().add(

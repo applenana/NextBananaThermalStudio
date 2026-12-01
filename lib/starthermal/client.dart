@@ -3,6 +3,12 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'protocol.dart';
 import 'baud_settings.dart';
+import '../serial/serial_trace.dart';
+
+class BaudRecoveryError implements Exception {
+  @override
+  String toString() => '无法确认或恢复设备速率，请重新连接';
+}
 
 class DeviceApiError implements Exception {
   final String code;
@@ -42,13 +48,27 @@ class StarThermalClient {
   bool streaming = false, closed = false, _draining = false;
   int? sessionId, bootId;
   int baud, retries = 0;
+  bool baudConfirmed = true;
+  bool _changingBaud = false;
+  SerialTrace? _rxTrace;
+  final Duration baudResponseTimeout;
+  final Duration baudSettleTime;
+  final void Function(String)? onSerialLog;
   DateTime _lastByte = DateTime.now();
   StarThermalClient({
     required this.write,
     required this.setHostBaud,
     required this.onStream,
     required this.baud,
+    this.baudResponseTimeout = const Duration(milliseconds: 900),
+    this.baudSettleTime = const Duration(milliseconds: 70),
+    this.onSerialLog,
   });
+
+  void _trace(String message) {
+    AppLog.info('device.starthermal.serial', message);
+    onSerialLog?.call(message);
+  }
 
   void feed(Uint8List bytes) {
     if (exclusiveFeed != null) {
@@ -56,6 +76,7 @@ class StarThermalClient {
       return;
     }
     _lastByte = DateTime.now();
+    _rxTrace?.add(bytes);
     if (closed || _draining) return;
     if (streaming) {
       onStream(bytes);
@@ -88,27 +109,38 @@ class StarThermalClient {
     }
   }
 
-  Future<DeviceResponse> once(String command) => AppLog.run(
+  Future<DeviceResponse> once(
+    String command, {
+    Duration timeout = const Duration(seconds: 8),
+  }) => AppLog.run(
     'device.starthermal.protocol.once',
     'once $command; baud=$baud; session=$sessionId; boot=$bootId',
     () async {
       if (exclusiveFeed != null) throw StateError('USB 校准正在独占串口');
       if (closed) throw StateError('设备已断开');
+      if (!baudConfirmed && !_changingBaud) throw BaudRecoveryError();
       if (streaming || _pending != null) throw StateError('串口忙');
       _api = command.trim().split(' ').first;
       final pending = _pending = Completer<DeviceResponse>();
       // Attach timeout handler before writing (a synchronous fake transport can reply).
-      final response = pending.future.timeout(const Duration(seconds: 8));
+      final response = pending.future.timeout(timeout);
       // A fast error reply can arrive before an asynchronous UART write returns.
       // Observe it immediately; awaiting response below still propagates the error.
       response.ignore();
+      final context = 'RX baud=$baud api=$_api';
+      _rxTrace = SerialTrace();
       try {
+        _trace(
+          'TX baud=$baud api=$_api ${formatSerialBytes('$command\n'.codeUnits)}',
+        );
         await write('$command\n');
         return await response;
       } catch (e) {
         if (!pending.isCompleted) pending.completeError(e);
         rethrow;
       } finally {
+        _rxTrace?.emit(context, _trace);
+        _rxTrace = null;
         _pending = null;
         _api = null;
       }
@@ -209,34 +241,115 @@ class StarThermalClient {
       if (!starThermalSupportedBauds.contains(target)) {
         throw ArgumentError('不支持的速率');
       }
+      if (!baudConfirmed) throw BaudRecoveryError();
+      if (closed ||
+          streaming ||
+          exclusiveFeed != null ||
+          _pending != null ||
+          _changingBaud) {
+        throw StateError('串口不可改速');
+      }
       final previous = baud;
+      _changingBaud = true;
+      baudConfirmed = false;
       try {
-        await once('SetBaud $target');
-      } on DeviceApiError {
-        rethrow;
-      } catch (_) {}
-      await Future<void>.delayed(const Duration(milliseconds: 70));
-      for (final speed in {target, previous}) {
-        await setHostBaud(speed);
-        baud = speed;
-        _parser.reset();
         try {
-          final r = await once('\nGetBaud');
-          if (r.object['baud'] == speed) {
-            if (speed != target) throw DeviceApiError('设备仍为 $speed bps');
+          try {
+            await once('SetBaud $target', timeout: baudResponseTimeout);
+          } on DeviceApiError {
+            // A valid negative acknowledgement means the device did not switch.
+            baudConfirmed = true;
+            rethrow;
+          } catch (error) {
+            _trace('SetBaud $target 应答异常，继续确认设备实际速率：$error');
+          }
+          await _selectHostBaud(target);
+          if (await _confirmBaud(target)) {
+            baudConfirmed = true;
+            _trace('改速确认成功：$previous -> $target bps');
             return;
           }
-        } on DeviceApiError {
-          rethrow;
-        } catch (_) {}
+        } catch (error) {
+          if (baudConfirmed || closed) rethrow;
+          _trace('改速异常：$error');
+        }
+        if (await _restoreBaud(previous, target)) {
+          baudConfirmed = true;
+          throw DeviceApiError('切换到 $target bps 失败，已确认恢复 $previous bps');
+        }
+        throw BaudRecoveryError();
+      } finally {
+        _changingBaud = false;
       }
-      throw StateError('无法确认设备速率，请重新连接');
     },
   );
+
+  Future<void> _selectHostBaud(int speed) async {
+    if (closed) throw StateError('设备已断开');
+    _draining = true;
+    final settling = _rxTrace = SerialTrace();
+    try {
+      await setHostBaud(speed);
+      baud = speed;
+      _trace('电脑串口切至 $speed bps，等待设备应答确认');
+      await Future<void>.delayed(baudSettleTime);
+    } finally {
+      if (settling.length > 0) settling.emit('RX baud=$speed settle', _trace);
+      _rxTrace = null;
+      _parser.reset();
+      _draining = false;
+    }
+  }
+
+  Future<bool> _confirmBaud(int speed) async {
+    for (var attempt = 1; attempt <= 2 && !closed; attempt++) {
+      _parser.reset();
+      try {
+        final response = await once('\nGetBaud', timeout: baudResponseTimeout);
+        if (response.object['baud'] == speed) return true;
+        _trace('速率确认不一致：电脑=$speed，设备=${response.object['baud']}');
+      } catch (error) {
+        _trace('确认 $speed bps 第 $attempt/2 次失败：$error');
+      }
+      // Let a partial/late response finish before starting a fresh parser.
+      await Future<void>.delayed(baudSettleTime);
+    }
+    return false;
+  }
+
+  Future<bool> _restoreBaud(int previous, int target) async {
+    // Even if every reply at the new rate is corrupt, its RX may still work.
+    // Send the rollback AT that rate before changing the host back.
+    for (var round = 1; round <= 2 && !closed; round++) {
+      for (final source in {target, previous}) {
+        if (closed) return false;
+        try {
+          _trace('回退第 $round/2 轮：在 $source bps 请求设备恢复 $previous bps');
+          await _selectHostBaud(source);
+          try {
+            await once('\nSetBaud $previous', timeout: baudResponseTimeout);
+          } catch (error) {
+            _trace('回退命令应答异常，仍需在旧速率确认：$error');
+          }
+          await _selectHostBaud(previous);
+          if (await _confirmBaud(previous)) {
+            _trace('回退成功：设备与电脑均已确认 $previous bps');
+            return true;
+          }
+        } catch (error) {
+          _trace('回退失败：$error');
+        }
+      }
+    }
+    _trace('回退失败：速率未确认，停止后续设备命令');
+    return false;
+  }
 
   Future<BaudQualification> qualifyBaud(int target, {int samples = 8}) async {
     try {
       await changeBaud(target);
+    } on BaudRecoveryError {
+      rethrow;
     } catch (_) {
       return BaudQualification(
         baud: target,

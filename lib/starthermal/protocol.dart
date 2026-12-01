@@ -83,7 +83,13 @@ class ResponseParser {
     final body = Uint8List.fromList(_bytes.sublist(0, j + b));
     _bytes.removeRange(0, j + b);
     _header = null;
-    if (crcHex(body) != h['crc32']) throw const FormatException('响应 CRC32 错误');
+    final actualCrc = crcHex(body);
+    if (actualCrc != h['crc32']) {
+      throw FormatException(
+        '响应 CRC32 错误：api=${h['api']} expected=${h['crc32']} '
+        'actual=$actualCrc jsonLength=$j binaryLength=$b',
+      );
+    }
     return DeviceResponse(
       h,
       j == 0 ? null : jsonDecode(utf8.decode(body.sublist(0, j))),

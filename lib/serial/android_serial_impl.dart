@@ -234,6 +234,7 @@ class AndroidSerialImpl {
     String name, {
     int baud = 115200,
     Duration timeout = const Duration(milliseconds: 1800),
+    void Function(String)? onLog,
   }) async {
     final service = AndroidSerialImpl();
     try {
@@ -243,6 +244,7 @@ class AndroidSerialImpl {
         write: service.writeAll,
         setBaud: service.setBaud,
         perBaudTimeout: timeout,
+        onLog: (message) => onLog?.call('$name：$message'),
       );
       _activeSearchProbe = handshake;
       if (_searchCancelled) handshake.cancel();
@@ -271,6 +273,7 @@ class AndroidSerialImpl {
     int baud = 115200,
     Duration perPortTimeout = const Duration(milliseconds: 1500),
     void Function(String port)? onProbe,
+    void Function(String message)? onLog,
     Set<String>? allowedPorts,
   }) async {
     final finished = _searchFinished = Completer<void>();
@@ -285,6 +288,7 @@ class AndroidSerialImpl {
           info.name,
           baud: baud,
           timeout: perPortTimeout,
+          onLog: onLog,
         );
         if (_searchCancelled) break;
         if (res != null) return (port: info.name, info: res);

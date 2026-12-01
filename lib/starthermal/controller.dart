@@ -371,9 +371,14 @@ class StarThermalController extends ChangeNotifier {
   Future<void> changeBaud(int baud) => _operation(() async {
     final resume = active;
     if (active) await _stop();
-    await client.changeBaud(baud);
-    await onManualBaudChanged?.call(baud);
-    if (resume) await _start();
+    try {
+      await client.changeBaud(baud);
+      await onManualBaudChanged?.call(baud);
+    } finally {
+      if (resume && client.baudConfirmed && !client.closed && !disposed) {
+        await _start();
+      }
+    }
   });
   Future<void> toggleStream() => _operation(() async {
     if (active) {

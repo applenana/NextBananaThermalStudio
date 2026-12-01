@@ -615,11 +615,7 @@ class AppState extends ChangeNotifier {
         _absorbDeviceInfo(identity);
         _startPortWatchdog();
         notifyListeners();
-        try {
-          await controller.initialize();
-        } catch (e) {
-          _log('err', 'StarThermal: $e');
-        }
+        await controller.initialize();
       } else {
         _absorbDeviceInfo(identity);
         _startPortWatchdog();
