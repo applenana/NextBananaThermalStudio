@@ -89,6 +89,8 @@ class _ConnectionBarState extends State<ConnectionBar> {
                       460800,
                       921600,
                       1000000,
+                      1500000,
+                      1850000,
                       2000000,
                     ])
               .map((b) => DropdownMenuItem(value: b, child: Text('$b')))
