@@ -4,6 +4,7 @@
 /// 软件图库只读 `.btpkg`, 设备图库只读固件下行的原始照片. 两条路径互不污染.
 library;
 
+import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -40,7 +41,9 @@ class CaptureService {
   /// 与设备图库 (`<Documents>/BananaThermalStudio/...` 用户可改) 物理分离.
   static Future<Directory> defaultGalleryDir() async {
     final docs = await getApplicationDocumentsDirectory();
-    final d = Directory(p.join(docs.path, 'BananaThermalStudio', 'SoftwareGallery'));
+    final d = Directory(
+      p.join(docs.path, 'BananaThermalStudio', 'SoftwareGallery'),
+    );
     if (!await d.exists()) await d.create(recursive: true);
     return d;
   }
@@ -63,7 +66,7 @@ class CaptureService {
     String note = '',
     Map<String, dynamic>? renderParams,
     Directory? outDir,
-  }) async {
+  }) => AppLog.run('host.storage.capture.takePhoto', 'takePhoto', () async {
     if (_state != RecordingState.idle) {
       throw StateError('正在录制中, 无法单独拍摄');
     }
@@ -97,14 +100,16 @@ class CaptureService {
       type: CapturePackageHeader.typePhoto,
       meta: meta,
     );
-    await w.appendFrame(CaptureFrame(
-      tsMs: 0,
-      thermal: hasThermal ? Float32List.fromList(thermal) : null,
-      visiblePng: visPng,
-    ));
+    await w.appendFrame(
+      CaptureFrame(
+        tsMs: 0,
+        thermal: hasThermal ? Float32List.fromList(thermal) : null,
+        visiblePng: visPng,
+      ),
+    );
     await w.close();
     return path;
-  }
+  });
 
   /// 开始录制. 录制期间槽位完全跟随实时推流, 不预设模式.
   /// thermalW/H/visibleW/H 仅作为初始 hint (可在 pushFrame 时通过 declareVisibleSize 补);
@@ -122,40 +127,44 @@ class CaptureService {
     String note = '',
     Map<String, dynamic>? renderParams,
     Directory? outDir,
-  }) async {
-    if (_state != RecordingState.idle) {
-      throw StateError('已经在录制中');
-    }
-    final dir = outDir ?? await defaultGalleryDir();
-    final now = DateTime.now();
-    final filename = 'VID_${_ts(now)}.btpkg';
-    final path = p.join(dir.path, filename);
-    final meta = CaptureMeta(
-      createdAt: now.toUtc(),
-      lat: lat,
-      lng: lng,
-      alt: alt,
-      place: place,
-      note: note,
-      deviceSn: deviceSn,
-      thermalW: thermalW,
-      thermalH: thermalH,
-      visibleW: visibleW,
-      visibleH: visibleH,
-      frameCount: 0,
-      renderParams: renderParams,
-    );
-    _writer = await CapturePackageWriter.create(
-      path: path,
-      type: CapturePackageHeader.typeVideo,
-      meta: meta,
-    );
-    _recordingStart = now;
-    _frameCount = 0;
-    _activePath = path;
-    _state = RecordingState.recording;
-    return path;
-  }
+  }) => AppLog.run(
+    'host.storage.capture.startRecording',
+    'startRecording',
+    () async {
+      if (_state != RecordingState.idle) {
+        throw StateError('已经在录制中');
+      }
+      final dir = outDir ?? await defaultGalleryDir();
+      final now = DateTime.now();
+      final filename = 'VID_${_ts(now)}.btpkg';
+      final path = p.join(dir.path, filename);
+      final meta = CaptureMeta(
+        createdAt: now.toUtc(),
+        lat: lat,
+        lng: lng,
+        alt: alt,
+        place: place,
+        note: note,
+        deviceSn: deviceSn,
+        thermalW: thermalW,
+        thermalH: thermalH,
+        visibleW: visibleW,
+        visibleH: visibleH,
+        frameCount: 0,
+        renderParams: renderParams,
+      );
+      _writer = await CapturePackageWriter.create(
+        path: path,
+        type: CapturePackageHeader.typeVideo,
+        meta: meta,
+      );
+      _recordingStart = now;
+      _frameCount = 0;
+      _activePath = path;
+      _state = RecordingState.recording;
+      return path;
+    },
+  );
 
   /// 录制期间 AppState 周期性调用. 任意槽位可为 null (该帧此槽位缺席).
   /// 全 null = 空帧 (10B); 用户中途关掉两路推流时记录"占位".
@@ -171,10 +180,10 @@ class CaptureService {
       return;
     }
     final ts = DateTime.now().difference(start).inMilliseconds;
-    final thermalCopy =
-        thermal == null ? null : Float32List.fromList(thermal);
-    final visCopy =
-        visibleRgb888 == null ? null : Uint8List.fromList(visibleRgb888);
+    final thermalCopy = thermal == null ? null : Float32List.fromList(thermal);
+    final visCopy = visibleRgb888 == null
+        ? null
+        : Uint8List.fromList(visibleRgb888);
     _writeQueue = _writeQueue.then((_) async {
       if (_state != RecordingState.recording) return;
       Uint8List? visPng;
@@ -183,11 +192,9 @@ class CaptureService {
         w.declareVisibleSize(visibleW, visibleH);
       }
       try {
-        await w.appendFrame(CaptureFrame(
-          tsMs: ts,
-          thermal: thermalCopy,
-          visiblePng: visPng,
-        ));
+        await w.appendFrame(
+          CaptureFrame(tsMs: ts, thermal: thermalCopy, visiblePng: visPng),
+        );
         _frameCount += 1;
       } catch (_) {
         // 静默: stopRecording 仍会安全 close.
@@ -196,42 +203,50 @@ class CaptureService {
   }
 
   /// 停止录制. 安全 close 文件 (回写 frameCount + trailer) 并复位状态.
-  Future<String?> stopRecording() async {
-    if (_state != RecordingState.recording) return null;
-    _state = RecordingState.finalizing;
-    // 等待写队列排空, 否则末几帧可能丢失.
-    try {
-      await _writeQueue;
-    } catch (_) {}
-    final w = _writer;
-    final path = _activePath;
-    try {
-      await w?.close();
-    } catch (_) {}
-    _writer = null;
-    _recordingStart = null;
-    _frameCount = 0;
-    _activePath = null;
-    _writeQueue = Future<void>.value();
-    _state = RecordingState.idle;
-    return path;
-  }
+  Future<String?> stopRecording() => AppLog.run(
+    'host.storage.capture.stopRecording',
+    'stopRecording',
+    () async {
+      if (_state != RecordingState.recording) return null;
+      _state = RecordingState.finalizing;
+      // 等待写队列排空, 否则末几帧可能丢失.
+      try {
+        await _writeQueue;
+      } catch (_) {}
+      final w = _writer;
+      final path = _activePath;
+      try {
+        await w?.close();
+      } catch (_) {}
+      _writer = null;
+      _recordingStart = null;
+      _frameCount = 0;
+      _activePath = null;
+      _writeQueue = Future<void>.value();
+      _state = RecordingState.idle;
+      return path;
+    },
+  );
 
   /// 强制中止 (异常路径). 不保证文件可读, 但会尽量 flush.
-  Future<void> abortRecording() async {
-    if (_writer == null) {
+  Future<void> abortRecording() => AppLog.run(
+    'host.storage.capture.abortRecording',
+    'abortRecording',
+    () async {
+      if (_writer == null) {
+        _state = RecordingState.idle;
+        return;
+      }
+      try {
+        await _writer!.close();
+      } catch (_) {}
+      _writer = null;
+      _recordingStart = null;
+      _frameCount = 0;
+      _activePath = null;
       _state = RecordingState.idle;
-      return;
-    }
-    try {
-      await _writer!.close();
-    } catch (_) {}
-    _writer = null;
-    _recordingStart = null;
-    _frameCount = 0;
-    _activePath = null;
-    _state = RecordingState.idle;
-  }
+    },
+  );
 
   static String _ts(DateTime t) {
     String two(int x) => x.toString().padLeft(2, '0');
@@ -289,26 +304,30 @@ class SoftwareGalleryIndex {
         final st = await e.stat();
         // 只读 header + meta (轻量).
         final reader = await CapturePackageReader.open(e.path);
-        items.add(SoftwareGalleryItem(
-          path: e.path,
-          name: p.basename(e.path),
-          sizeBytes: st.size,
-          mtime: st.modified,
-          meta: reader.meta,
-          packageType: reader.type,
-        ));
-      } catch (_) {
-        // 损坏文件: 仍列出, 但 meta=null.
-        try {
-          final st = await e.stat();
-          items.add(SoftwareGalleryItem(
+        items.add(
+          SoftwareGalleryItem(
             path: e.path,
             name: p.basename(e.path),
             sizeBytes: st.size,
             mtime: st.modified,
-            meta: null,
-            packageType: -1,
-          ));
+            meta: reader.meta,
+            packageType: reader.type,
+          ),
+        );
+      } catch (_) {
+        // 损坏文件: 仍列出, 但 meta=null.
+        try {
+          final st = await e.stat();
+          items.add(
+            SoftwareGalleryItem(
+              path: e.path,
+              name: p.basename(e.path),
+              sizeBytes: st.size,
+              mtime: st.modified,
+              meta: null,
+              packageType: -1,
+            ),
+          );
         } catch (_) {}
       }
     }

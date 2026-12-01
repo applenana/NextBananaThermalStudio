@@ -1,3 +1,4 @@
+import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:typed_data';
 import 'protocol.dart';
@@ -72,43 +73,49 @@ class StarThermalClient {
     }
   }
 
-  Future<DeviceResponse> once(String command) async {
-    if (exclusiveFeed != null) throw StateError('USB 校准正在独占串口');
-    if (closed) throw StateError('设备已断开');
-    if (streaming || _pending != null) throw StateError('串口忙');
-    _api = command.trim().split(' ').first;
-    final pending = _pending = Completer<DeviceResponse>();
-    // Attach timeout handler before writing (a synchronous fake transport can reply).
-    final response = pending.future.timeout(const Duration(seconds: 8));
-    // A fast error reply can arrive before an asynchronous UART write returns.
-    // Observe it immediately; awaiting response below still propagates the error.
-    response.ignore();
-    try {
-      await write('$command\n');
-      return await response;
-    } catch (e) {
-      if (!pending.isCompleted) pending.completeError(e);
-      rethrow;
-    } finally {
-      _pending = null;
-      _api = null;
-    }
-  }
-
-  Future<void> drain() async {
-    _draining = true;
-    final deadline = DateTime.now().add(const Duration(seconds: 8));
-    _lastByte = DateTime.now();
-    try {
-      while (DateTime.now().difference(_lastByte).inMilliseconds < 300) {
-        if (DateTime.now().isAfter(deadline)) throw TimeoutException('串口未恢复空闲');
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+  Future<DeviceResponse> once(String command) => AppLog.run(
+    'device.starthermal.protocol.once',
+    'once $command; baud=$baud; session=$sessionId; boot=$bootId',
+    () async {
+      if (exclusiveFeed != null) throw StateError('USB 校准正在独占串口');
+      if (closed) throw StateError('设备已断开');
+      if (streaming || _pending != null) throw StateError('串口忙');
+      _api = command.trim().split(' ').first;
+      final pending = _pending = Completer<DeviceResponse>();
+      // Attach timeout handler before writing (a synchronous fake transport can reply).
+      final response = pending.future.timeout(const Duration(seconds: 8));
+      // A fast error reply can arrive before an asynchronous UART write returns.
+      // Observe it immediately; awaiting response below still propagates the error.
+      response.ignore();
+      try {
+        await write('$command\n');
+        return await response;
+      } catch (e) {
+        if (!pending.isCompleted) pending.completeError(e);
+        rethrow;
+      } finally {
+        _pending = null;
+        _api = null;
       }
-    } finally {
-      _parser.reset();
-      _draining = false;
-    }
-  }
+    },
+  );
+
+  Future<void> drain() =>
+      AppLog.run('device.starthermal.protocol.drain', 'drain', () async {
+        _draining = true;
+        final deadline = DateTime.now().add(const Duration(seconds: 8));
+        _lastByte = DateTime.now();
+        try {
+          while (DateTime.now().difference(_lastByte).inMilliseconds < 300) {
+            if (DateTime.now().isAfter(deadline))
+              throw TimeoutException('串口未恢复空闲');
+            await Future<void>.delayed(const Duration(milliseconds: 40));
+          }
+        } finally {
+          _parser.reset();
+          _draining = false;
+        }
+      });
 
   void _checkSession(DeviceResponse r) {
     if (sessionId != null &&
@@ -117,98 +124,110 @@ class StarThermalClient {
     }
   }
 
-  Future<DeviceResponse> request(String command) async {
-    for (var attempt = 0; ; attempt++) {
-      try {
-        final r = await once(command);
-        _checkSession(r);
-        return r;
-      } on SessionChanged {
-        rethrow;
-      } on DeviceApiError catch (e) {
-        if (e.code != 'BUSY' || attempt == 2) rethrow;
-        retries++;
-        await Future<void>.delayed(const Duration(milliseconds: 150));
-      } catch (_) {
-        if (attempt == 2 || closed) rethrow;
-        retries++;
-        await drain();
-        // Never silently create a different context while retrying a deletion.
-        final barrier = await once('\nBeginTransfer');
-        if (sessionId != null &&
-            (barrier.object['sessionId'] != sessionId ||
-                barrier.object['bootId'] != bootId)) {
-          throw SessionChanged();
-        }
-        sessionId = barrier.object['sessionId'] as int;
-        bootId = barrier.object['bootId'] as int;
-      }
-    }
-  }
-
-  Future<void> begin() async {
-    final r = await once('BeginTransfer');
-    if (r.object['protocolVersion'] != 2) {
-      throw const FormatException('协议版本不支持');
-    }
-    sessionId = r.object['sessionId'] as int;
-    bootId = r.object['bootId'] as int;
-  }
-
-  Future<void> end() async {
-    if (closed) return;
-    try {
-      for (var i = 0; ; i++) {
+  Future<DeviceResponse> request(String command) => AppLog.run(
+    'device.starthermal.protocol.request',
+    'request $command; baud=$baud; session=$sessionId; boot=$bootId',
+    () async {
+      for (var attempt = 0; ; attempt++) {
         try {
-          await once('EndTransfer');
-          break;
+          final r = await once(command);
+          _checkSession(r);
+          return r;
+        } on SessionChanged {
+          rethrow;
+        } on DeviceApiError catch (e) {
+          if (e.code != 'BUSY' || attempt == 2) rethrow;
+          retries++;
+          await Future<void>.delayed(const Duration(milliseconds: 150));
         } catch (_) {
-          if (i == 2) rethrow;
+          if (attempt == 2 || closed) rethrow;
+          retries++;
           await drain();
+          // Never silently create a different context while retrying a deletion.
+          final barrier = await once('\nBeginTransfer');
+          if (sessionId != null &&
+              (barrier.object['sessionId'] != sessionId ||
+                  barrier.object['bootId'] != bootId)) {
+            throw SessionChanged();
+          }
+          sessionId = barrier.object['sessionId'] as int;
+          bootId = barrier.object['bootId'] as int;
         }
       }
-    } finally {
-      sessionId = null;
-      bootId = null;
-    }
-  }
+    },
+  );
 
-  Future<void> changeBaud(int target) async {
-    if (![115200, 921600, 2000000].contains(target)) {
-      throw ArgumentError('不支持的速率');
-    }
-    final previous = baud;
-    try {
-      await once('SetBaud $target');
-    } on DeviceApiError {
-      rethrow;
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 70));
-    for (final speed in {target, previous}) {
-      await setHostBaud(speed);
-      baud = speed;
-      _parser.reset();
-      try {
-        final r = await once('\nGetBaud');
-        if (r.object['baud'] == speed) {
-          if (speed != target) throw DeviceApiError('设备仍为 $speed bps');
-          return;
+  Future<void> begin() =>
+      AppLog.run('device.starthermal.protocol.begin', 'begin', () async {
+        final r = await once('BeginTransfer');
+        if (r.object['protocolVersion'] != 2) {
+          throw const FormatException('协议版本不支持');
         }
+        sessionId = r.object['sessionId'] as int;
+        bootId = r.object['bootId'] as int;
+      });
+
+  Future<void> end() =>
+      AppLog.run('device.starthermal.protocol.end', 'end', () async {
+        if (closed) return;
+        try {
+          for (var i = 0; ; i++) {
+            try {
+              await once('EndTransfer');
+              break;
+            } catch (_) {
+              if (i == 2) rethrow;
+              await drain();
+            }
+          }
+        } finally {
+          sessionId = null;
+          bootId = null;
+        }
+      });
+
+  Future<void> changeBaud(int target) => AppLog.run(
+    'device.starthermal.protocol.changeBaud',
+    'changeBaud',
+    () async {
+      if (![115200, 921600, 2000000].contains(target)) {
+        throw ArgumentError('不支持的速率');
+      }
+      final previous = baud;
+      try {
+        await once('SetBaud $target');
       } on DeviceApiError {
         rethrow;
       } catch (_) {}
-    }
-    throw StateError('无法确认设备速率，请重新连接');
-  }
+      await Future<void>.delayed(const Duration(milliseconds: 70));
+      for (final speed in {target, previous}) {
+        await setHostBaud(speed);
+        baud = speed;
+        _parser.reset();
+        try {
+          final r = await once('\nGetBaud');
+          if (r.object['baud'] == speed) {
+            if (speed != target) throw DeviceApiError('设备仍为 $speed bps');
+            return;
+          }
+        } on DeviceApiError {
+          rethrow;
+        } catch (_) {}
+      }
+      throw StateError('无法确认设备速率，请重新连接');
+    },
+  );
 
-  Future<void> stop() async {
-    if (closed) return;
-    await write('StopY16Stream\n');
-    streaming = false;
-    await drain();
-    final info = await once('GetSysInfo');
-    if (info.object['y16Stream']?['active'] != false) throw StateError('推流未停止');
-  }
+  Future<void> stop() =>
+      AppLog.run('device.starthermal.protocol.stop', 'stop', () async {
+        if (closed) return;
+        await write('StopY16Stream\n');
+        streaming = false;
+        await drain();
+        final info = await once('GetSysInfo');
+        if (info.object['y16Stream']?['active'] != false)
+          throw StateError('推流未停止');
+      });
 
   void close() {
     closed = true;

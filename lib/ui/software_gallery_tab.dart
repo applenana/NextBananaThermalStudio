@@ -7,6 +7,7 @@
 /// 避免黑框加粗元件, 调参面板默认展开并紧贴预览, 立即可见效果.
 library;
 
+import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -97,54 +98,55 @@ class _SoftwareGalleryTabState extends State<SoftwareGalleryTab> {
     });
   }
 
-  Future<void> _bulkDelete() async {
-    if (_selectedPaths.isEmpty) return;
-    final n = _selectedPaths.length;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        icon: const Icon(Icons.warning_amber_rounded, size: 30),
-        title: Text('删除 $n 个数据包?'),
-        content: const Text('该操作不可恢复. 已选中的所有 .btpkg 将从磁盘永久删除.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
+  Future<void> _bulkDelete() =>
+      AppLog.run('host.gallery.local.bulkDelete', '_bulkDelete', () async {
+        if (_selectedPaths.isEmpty) return;
+        final n = _selectedPaths.length;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            icon: const Icon(Icons.warning_amber_rounded, size: 30),
+            title: Text('删除 $n 个数据包?'),
+            content: const Text('该操作不可恢复. 已选中的所有 .btpkg 将从磁盘永久删除.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(ctx).colorScheme.error,
+                  foregroundColor: Theme.of(ctx).colorScheme.onError,
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text('删除 $n 项'),
+              ),
+            ],
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-              foregroundColor: Theme.of(ctx).colorScheme.onError,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('删除 $n 项'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    int success = 0, fail = 0;
-    for (final pth in _selectedPaths.toList()) {
-      try {
-        await File(pth).delete();
-        _GalleryThumbCache.evict(pth);
-        success++;
-      } catch (_) {
-        fail++;
-      }
-    }
-    if (_selected != null && _selectedPaths.contains(_selected!.path)) {
-      _selected = null;
-    }
-    _exitMulti();
-    await _refresh();
-    if (!mounted) return;
-    BananaToast.show(
-      context,
-      '批量删除完成: 成功 $success${fail > 0 ? ", 失败 $fail" : ""}',
-      icon: Icons.delete_sweep_rounded,
-    );
-  }
+        );
+        if (ok != true) return;
+        int success = 0, fail = 0;
+        for (final pth in _selectedPaths.toList()) {
+          try {
+            await File(pth).delete();
+            _GalleryThumbCache.evict(pth);
+            success++;
+          } catch (_) {
+            fail++;
+          }
+        }
+        if (_selected != null && _selectedPaths.contains(_selected!.path)) {
+          _selected = null;
+        }
+        _exitMulti();
+        await _refresh();
+        if (!mounted) return;
+        BananaToast.show(
+          context,
+          '批量删除完成: 成功 $success${fail > 0 ? ", 失败 $fail" : ""}',
+          icon: Icons.delete_sweep_rounded,
+        );
+      });
 
   @override
   void initState() {
@@ -170,30 +172,31 @@ class _SoftwareGalleryTabState extends State<SoftwareGalleryTab> {
     if (mounted) _refresh();
   }
 
-  Future<void> _refresh() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final list = await SoftwareGalleryIndex.list();
-      if (!mounted) return;
-      setState(() {
-        _items = list;
-        _loading = false;
-        if (_selected != null) {
-          final hit = list.where((e) => e.path == _selected!.path).toList();
-          _selected = hit.isEmpty ? null : hit.first;
+  Future<void> _refresh() =>
+      AppLog.run('host.gallery.local.refresh', '_refresh', () async {
+        setState(() {
+          _loading = true;
+          _error = null;
+        });
+        try {
+          final list = await SoftwareGalleryIndex.list();
+          if (!mounted) return;
+          setState(() {
+            _items = list;
+            _loading = false;
+            if (_selected != null) {
+              final hit = list.where((e) => e.path == _selected!.path).toList();
+              _selected = hit.isEmpty ? null : hit.first;
+            }
+          });
+        } catch (e) {
+          if (!mounted) return;
+          setState(() {
+            _loading = false;
+            _error = '加载失败: $e';
+          });
         }
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = '加载失败: $e';
-      });
-    }
-  }
 
   void _setPhoneShowDetail(bool v) {
     if (_phoneShowDetail == v) return;
@@ -202,7 +205,9 @@ class _SoftwareGalleryTabState extends State<SoftwareGalleryTab> {
   }
 
   // ---------------- 列表操作 ----------------
-  Future<void> _onRename(SoftwareGalleryItem it) async {
+  Future<void> _onRename(
+    SoftwareGalleryItem it,
+  ) => AppLog.run('host.gallery.local.onRename', '_onRename', () async {
     final ctrl = TextEditingController(
       text: p.basenameWithoutExtension(it.name),
     );
@@ -249,70 +254,80 @@ class _SoftwareGalleryTabState extends State<SoftwareGalleryTab> {
       if (!mounted) return;
       BananaToast.show(context, '重命名失败: $e', icon: Icons.error_outline_rounded);
     }
-  }
+  });
 
-  Future<void> _onEditNote(SoftwareGalleryItem it) async {
-    final ctrl = TextEditingController(text: it.meta?.note ?? '');
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('编辑备注'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          maxLines: 3,
-          decoration: const InputDecoration(hintText: '场景 / 标签 / 任何文字'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+  Future<void> _onEditNote(SoftwareGalleryItem it) =>
+      AppLog.run('host.gallery.local.onEditNote', '_onEditNote', () async {
+        final ctrl = TextEditingController(text: it.meta?.note ?? '');
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('编辑备注'),
+            content: TextField(
+              controller: ctrl,
+              autofocus: true,
+              maxLines: 3,
+              decoration: const InputDecoration(hintText: '场景 / 标签 / 任何文字'),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('保存'),
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await CapturePackageReader.editNote(it.path, ctrl.text);
-      await _refresh();
-    } catch (e) {
-      if (!mounted) return;
-      BananaToast.show(context, '保存失败: $e', icon: Icons.error_outline_rounded);
-    }
-  }
+        );
+        if (ok != true) return;
+        try {
+          await CapturePackageReader.editNote(it.path, ctrl.text);
+          await _refresh();
+        } catch (e) {
+          if (!mounted) return;
+          BananaToast.show(
+            context,
+            '保存失败: $e',
+            icon: Icons.error_outline_rounded,
+          );
+        }
+      });
 
-  Future<void> _onDelete(SoftwareGalleryItem it) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('删除数据包?'),
-        content: Text('将永久删除 ${it.name}, 此操作不可撤销.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
+  Future<void> _onDelete(SoftwareGalleryItem it) =>
+      AppLog.run('host.gallery.local.onDelete', '_onDelete', () async {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('删除数据包?'),
+            content: Text('将永久删除 ${it.name}, 此操作不可撤销.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('删除'),
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    try {
-      await File(it.path).delete();
-      if (_selected?.path == it.path) _selected = null;
-      await _refresh();
-    } catch (e) {
-      if (!mounted) return;
-      BananaToast.show(context, '删除失败: $e', icon: Icons.error_outline_rounded);
-    }
-  }
+        );
+        if (ok != true) return;
+        try {
+          await File(it.path).delete();
+          if (_selected?.path == it.path) _selected = null;
+          await _refresh();
+        } catch (e) {
+          if (!mounted) return;
+          BananaToast.show(
+            context,
+            '删除失败: $e',
+            icon: Icons.error_outline_rounded,
+          );
+        }
+      });
 
   // ---------------- 布局 ----------------
   @override
@@ -837,29 +852,30 @@ class _GalleryThumbCache {
     _mtimes.remove(path);
   }
 
-  static Future<Uint8List?> _load(String path) async {
-    try {
-      final r = await CapturePackageReader.open(path);
-      if (r.frameCount == 0) return null;
-      final f = await r.readFrame(0);
-      // 优先热成像缩略图 (即使没有可见光也能预览温度分布).
-      if (f.thermal != null && f.thermal!.isNotEmpty) {
-        final png = _renderThermalThumb(
-          f.thermal!,
-          r.meta.thermalW,
-          r.meta.thermalH,
-        );
-        if (png != null) return png;
-      }
-      // 次选可见光首帧.
-      if (f.visiblePng != null && f.visiblePng!.isNotEmpty) {
-        return f.visiblePng;
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
+  static Future<Uint8List?> _load(String path) =>
+      AppLog.run('host.gallery.local.load', '_load', () async {
+        try {
+          final r = await CapturePackageReader.open(path);
+          if (r.frameCount == 0) return null;
+          final f = await r.readFrame(0);
+          // 优先热成像缩略图 (即使没有可见光也能预览温度分布).
+          if (f.thermal != null && f.thermal!.isNotEmpty) {
+            final png = _renderThermalThumb(
+              f.thermal!,
+              r.meta.thermalW,
+              r.meta.thermalH,
+            );
+            if (png != null) return png;
+          }
+          // 次选可见光首帧.
+          if (f.visiblePng != null && f.visiblePng!.isNotEmpty) {
+            return f.visiblePng;
+          }
+          return null;
+        } catch (_) {
+          return null;
+        }
+      });
 
   // 极简热成像 -> Iron 调色板 -> PNG. 仅用于列表缩略图(小尺寸, 一次缓存).
   static Uint8List? _renderThermalThumb(Float32List data, int w, int h) {
@@ -995,7 +1011,8 @@ class _DetailBodyState extends State<_DetailBody> {
     super.dispose();
   }
 
-  Future<void> _load() async {
+  Future<void>
+  _load() => AppLog.run('host.gallery.local.load', '_load', () async {
     setState(() {
       _loading = true;
       _error = null;
@@ -1050,7 +1067,7 @@ class _DetailBodyState extends State<_DetailBody> {
         _error = '解析失败: $e';
       });
     }
-  }
+  });
 
   Future<void> _selectFrame(int i) async {
     final r = _reader;
@@ -1773,115 +1790,189 @@ class _DetailBodyState extends State<_DetailBody> {
     return out;
   }
 
-  Future<void> _exportCurrentFrame() async {
-    final f = _frame;
-    final r = _reader;
-    if (f == null || r == null || _exporting) return;
-    _exportAiScale = r.type == CapturePackageHeader.typePhoto ? _ai.scale : 0;
-    _exportAiModel = _ai.model;
-    setState(() => _exporting = true);
-    try {
-      final baked = await _bakeFrame(f, r.meta);
-      if (baked == null) {
-        if (mounted) BananaToast.show(context, '当前帧无可导出内容');
-        return;
+  Future<void> _exportCurrentFrame() => AppLog.run(
+    'host.gallery.local.exportCurrentFrame',
+    '_exportCurrentFrame',
+    () async {
+      final f = _frame;
+      final r = _reader;
+      if (f == null || r == null || _exporting) return;
+      _exportAiScale = r.type == CapturePackageHeader.typePhoto ? _ai.scale : 0;
+      _exportAiModel = _ai.model;
+      setState(() => _exporting = true);
+      try {
+        final baked = await _bakeFrame(f, r.meta);
+        if (baked == null) {
+          if (mounted) BananaToast.show(context, '当前帧无可导出内容');
+          return;
+        }
+        final (bytes, ext) = baked;
+        final base = p.basenameWithoutExtension(widget.item.path);
+        final name = r.frameCount > 1
+            ? '${base}_f$_frameIndex'
+            : '$base${_exportAiScale != 0 ? "_ai_${_exportAiModel!.id}_${_exportAiScale}x" : ""}';
+        final dir = await _ensureExportRoot();
+        final file = File(p.join(dir.path, '$name.$ext'));
+        await file.writeAsBytes(bytes);
+        final albumOk = await _saveToGalleryIfAndroid(bytes: bytes, name: name);
+        if (!mounted) return;
+        BananaToast.show(
+          context,
+          albumOk
+              ? '已导出 ${p.basename(file.path)} (相册已保存)'
+              : '已导出 ${p.basename(file.path)}',
+        );
+      } catch (e) {
+        if (!mounted) return;
+        BananaToast.show(context, '导出失败: $e');
+      } finally {
+        _exportAiScale = null;
+        _exportAiModel = null;
+        if (mounted) setState(() => _exporting = false);
       }
-      final (bytes, ext) = baked;
-      final base = p.basenameWithoutExtension(widget.item.path);
-      final name = r.frameCount > 1
-          ? '${base}_f$_frameIndex'
-          : '$base${_exportAiScale != 0 ? "_ai_${_exportAiModel!.id}_${_exportAiScale}x" : ""}';
-      final dir = await _ensureExportRoot();
-      final file = File(p.join(dir.path, '$name.$ext'));
-      await file.writeAsBytes(bytes);
-      final albumOk = await _saveToGalleryIfAndroid(bytes: bytes, name: name);
-      if (!mounted) return;
-      BananaToast.show(
-        context,
-        albumOk
-            ? '已导出 ${p.basename(file.path)} (相册已保存)'
-            : '已导出 ${p.basename(file.path)}',
-      );
-    } catch (e) {
-      if (!mounted) return;
-      BananaToast.show(context, '导出失败: $e');
-    } finally {
-      _exportAiScale = null;
-      _exportAiModel = null;
-      if (mounted) setState(() => _exporting = false);
-    }
-  }
+    },
+  );
 
   /// 视频包导出为 MP4:
   /// - Android/iOS/macOS: flutter_quick_video_encoder (MediaCodec / AVFoundation)
   /// - Windows/Linux: 调用系统 ffmpeg (libx264) 通过 stdin 接收 raw rgba
   /// - 找不到 ffmpeg 时回退到逐帧 PNG 批量导出, 并提示用户安装 ffmpeg.
-  Future<void> _exportAllFrames() async {
-    final r = _reader;
-    if (r == null || _exporting) return;
-    if (r.frameCount <= 1) {
-      await _exportCurrentFrame();
-      return;
-    }
-    if (_playing) {
-      _playTimer?.cancel();
-      _playTimer = null;
-      setState(() => _playing = false);
-    }
-    final usePlugin = Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
-    setState(() => _exporting = true);
-    try {
-      // 1) 探测 fps: 取首两帧时间差.
-      int frameMs = 100;
+  Future<void> _exportAllFrames() => AppLog.run(
+    'host.gallery.local.exportAllFrames',
+    '_exportAllFrames',
+    () async {
+      final r = _reader;
+      if (r == null || _exporting) return;
+      if (r.frameCount <= 1) {
+        await _exportCurrentFrame();
+        return;
+      }
+      if (_playing) {
+        _playTimer?.cancel();
+        _playTimer = null;
+        setState(() => _playing = false);
+      }
+      final usePlugin =
+          Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
+      setState(() => _exporting = true);
       try {
-        final a = await r.readFrame(0);
-        final b = await r.readFrame(1);
-        final d = (b.tsMs - a.tsMs).abs();
-        if (d > 10 && d < 2000) frameMs = d;
-      } catch (_) {}
-      final fps = (1000 / frameMs).round().clamp(1, 60);
-      final trackingState = (_trackHotSpot || _trackColdSpot)
-          ? _VideoExtremeTrackingState()
-          : null;
-      // 2) 烘焙首帧, 确定画面尺寸 (强制偶数, 满足 H264 要求).
-      final first = await _bakeFrameToRgba(
-        await r.readFrame(0),
-        r.meta,
-        trackingState: trackingState,
-      );
-      if (first == null) {
-        if (!mounted) return;
-        BananaToast.show(context, '首帧无可导出内容');
-        return;
-      }
-      final w = first.width & ~1;
-      final h = first.height & ~1;
-      if (w < 16 || h < 16) {
-        if (!mounted) return;
-        BananaToast.show(context, '画面尺寸过小, 无法编码 MP4');
-        return;
-      }
-      final base = p.basenameWithoutExtension(widget.item.path);
-      final dir = await _ensureExportRoot();
-      final outPath = p.join(dir.path, '$base.mp4');
-      final bitrate = videoExportBitrate(w, h, fps);
+        // 1) 探测 fps: 取首两帧时间差.
+        int frameMs = 100;
+        try {
+          final a = await r.readFrame(0);
+          final b = await r.readFrame(1);
+          final d = (b.tsMs - a.tsMs).abs();
+          if (d > 10 && d < 2000) frameMs = d;
+        } catch (_) {}
+        final fps = (1000 / frameMs).round().clamp(1, 60);
+        final trackingState = (_trackHotSpot || _trackColdSpot)
+            ? _VideoExtremeTrackingState()
+            : null;
+        // 2) 烘焙首帧, 确定画面尺寸 (强制偶数, 满足 H264 要求).
+        final first = await _bakeFrameToRgba(
+          await r.readFrame(0),
+          r.meta,
+          trackingState: trackingState,
+        );
+        if (first == null) {
+          if (!mounted) return;
+          BananaToast.show(context, '首帧无可导出内容');
+          return;
+        }
+        final w = first.width & ~1;
+        final h = first.height & ~1;
+        if (w < 16 || h < 16) {
+          if (!mounted) return;
+          BananaToast.show(context, '画面尺寸过小, 无法编码 MP4');
+          return;
+        }
+        final base = p.basenameWithoutExtension(widget.item.path);
+        final dir = await _ensureExportRoot();
+        final outPath = p.join(dir.path, '$base.mp4');
+        final bitrate = videoExportBitrate(w, h, fps);
 
-      if (usePlugin) {
-        // 移动 / macOS: 走原生硬件编码插件.
-        await FlutterQuickVideoEncoder.setup(
+        if (usePlugin) {
+          // 移动 / macOS: 走原生硬件编码插件.
+          await FlutterQuickVideoEncoder.setup(
+            width: w,
+            height: h,
+            fps: fps,
+            videoBitrate: bitrate,
+            profileLevel: ProfileLevel.high40,
+            audioChannels: 0,
+            audioBitrate: 0,
+            sampleRate: 0,
+            filepath: outPath,
+          );
+          await FlutterQuickVideoEncoder.appendVideoFrame(
+            _cropRgba(first.rgba, first.width, first.height, w, h),
+          );
+          for (var i = 1; i < r.frameCount; i++) {
+            final f = await r.readFrame(i);
+            final bake = await _bakeFrameToRgba(
+              f,
+              r.meta,
+              trackingState: trackingState,
+            );
+            if (bake == null) continue;
+            await FlutterQuickVideoEncoder.appendVideoFrame(
+              _cropRgba(bake.rgba, bake.width, bake.height, w, h),
+            );
+            if (!mounted) {
+              await FlutterQuickVideoEncoder.finish();
+              return;
+            }
+            if (i % 10 == 0) {
+              BananaToast.show(context, '编码中 $i / ${r.frameCount} ...');
+            }
+          }
+          await FlutterQuickVideoEncoder.finish();
+          bool albumOk = false;
+          if (Platform.isAndroid || Platform.isIOS) {
+            try {
+              final has = await Gal.hasAccess();
+              if (!has) await Gal.requestAccess();
+              await Gal.putVideo(outPath, album: 'BananaThermal');
+              albumOk = true;
+            } catch (e) {
+              if (mounted) BananaToast.show(context, '相册保存失败: $e');
+            }
+          }
+          if (!mounted) return;
+          BananaToast.show(
+            context,
+            albumOk ? '已导出 $base.mp4 (相册已保存)' : '已导出 $outPath',
+          );
+          return;
+        }
+
+        // 桌面 Windows/Linux: 通过外部 ffmpeg 编码.
+        final ffmpegPath = await _resolveFfmpegPath();
+        if (ffmpegPath == null) {
+          if (!mounted) return;
+          BananaToast.show(
+            context,
+            '未检测到 ffmpeg, 回退逐帧 PNG. 将 ffmpeg 加入 PATH 后可直接导出 MP4.',
+            duration: const Duration(seconds: 5),
+            icon: Icons.warning_amber_rounded,
+          );
+          await _exportAllFramesAsPngBatch(setExportingFlag: false);
+          return;
+        }
+        final args = videoExportFfmpegArgs(
           width: w,
           height: h,
           fps: fps,
-          videoBitrate: bitrate,
-          profileLevel: ProfileLevel.high40,
-          audioChannels: 0,
-          audioBitrate: 0,
-          sampleRate: 0,
-          filepath: outPath,
+          outputPath: outPath,
         );
-        await FlutterQuickVideoEncoder.appendVideoFrame(
-          _cropRgba(first.rgba, first.width, first.height, w, h),
-        );
+        final proc = await Process.start(ffmpegPath, args);
+        final stderrBuf = StringBuffer();
+        proc.stderr
+            .transform(const SystemEncoding().decoder)
+            .listen(stderrBuf.write);
+        proc.stdout.drain<void>();
+        // 写入首帧
+        proc.stdin.add(_cropRgba(first.rgba, first.width, first.height, w, h));
         for (var i = 1; i < r.frameCount; i++) {
           final f = await r.readFrame(i);
           final bake = await _bakeFrameToRgba(
@@ -1890,102 +1981,37 @@ class _DetailBodyState extends State<_DetailBody> {
             trackingState: trackingState,
           );
           if (bake == null) continue;
-          await FlutterQuickVideoEncoder.appendVideoFrame(
-            _cropRgba(bake.rgba, bake.width, bake.height, w, h),
-          );
+          proc.stdin.add(_cropRgba(bake.rgba, bake.width, bake.height, w, h));
+          await proc.stdin.flush();
           if (!mounted) {
-            await FlutterQuickVideoEncoder.finish();
+            await proc.stdin.close();
+            await proc.exitCode;
             return;
           }
           if (i % 10 == 0) {
             BananaToast.show(context, '编码中 $i / ${r.frameCount} ...');
           }
         }
-        await FlutterQuickVideoEncoder.finish();
-        bool albumOk = false;
-        if (Platform.isAndroid || Platform.isIOS) {
-          try {
-            final has = await Gal.hasAccess();
-            if (!has) await Gal.requestAccess();
-            await Gal.putVideo(outPath, album: 'BananaThermal');
-            albumOk = true;
-          } catch (e) {
-            if (mounted) BananaToast.show(context, '相册保存失败: $e');
-          }
-        }
-        if (!mounted) return;
-        BananaToast.show(
-          context,
-          albumOk ? '已导出 $base.mp4 (相册已保存)' : '已导出 $outPath',
-        );
-        return;
-      }
-
-      // 桌面 Windows/Linux: 通过外部 ffmpeg 编码.
-      final ffmpegPath = await _resolveFfmpegPath();
-      if (ffmpegPath == null) {
-        if (!mounted) return;
-        BananaToast.show(
-          context,
-          '未检测到 ffmpeg, 回退逐帧 PNG. 将 ffmpeg 加入 PATH 后可直接导出 MP4.',
-          duration: const Duration(seconds: 5),
-          icon: Icons.warning_amber_rounded,
-        );
-        await _exportAllFramesAsPngBatch(setExportingFlag: false);
-        return;
-      }
-      final args = videoExportFfmpegArgs(
-        width: w,
-        height: h,
-        fps: fps,
-        outputPath: outPath,
-      );
-      final proc = await Process.start(ffmpegPath, args);
-      final stderrBuf = StringBuffer();
-      proc.stderr
-          .transform(const SystemEncoding().decoder)
-          .listen(stderrBuf.write);
-      proc.stdout.drain<void>();
-      // 写入首帧
-      proc.stdin.add(_cropRgba(first.rgba, first.width, first.height, w, h));
-      for (var i = 1; i < r.frameCount; i++) {
-        final f = await r.readFrame(i);
-        final bake = await _bakeFrameToRgba(
-          f,
-          r.meta,
-          trackingState: trackingState,
-        );
-        if (bake == null) continue;
-        proc.stdin.add(_cropRgba(bake.rgba, bake.width, bake.height, w, h));
         await proc.stdin.flush();
-        if (!mounted) {
-          await proc.stdin.close();
-          await proc.exitCode;
+        await proc.stdin.close();
+        final code = await proc.exitCode;
+        if (!mounted) return;
+        if (code != 0) {
+          BananaToast.show(
+            context,
+            'ffmpeg 编码失败 (code=$code): ${stderrBuf.toString().trim()}',
+          );
           return;
         }
-        if (i % 10 == 0) {
-          BananaToast.show(context, '编码中 $i / ${r.frameCount} ...');
-        }
+        BananaToast.show(context, '已导出 $outPath');
+      } catch (e) {
+        if (!mounted) return;
+        BananaToast.show(context, '视频导出失败: $e');
+      } finally {
+        if (mounted) setState(() => _exporting = false);
       }
-      await proc.stdin.flush();
-      await proc.stdin.close();
-      final code = await proc.exitCode;
-      if (!mounted) return;
-      if (code != 0) {
-        BananaToast.show(
-          context,
-          'ffmpeg 编码失败 (code=$code): ${stderrBuf.toString().trim()}',
-        );
-        return;
-      }
-      BananaToast.show(context, '已导出 $outPath');
-    } catch (e) {
-      if (!mounted) return;
-      BananaToast.show(context, '视频导出失败: $e');
-    } finally {
-      if (mounted) setState(() => _exporting = false);
-    }
-  }
+    },
+  );
 
   /// 解析可用的 ffmpeg 可执行路径:
   /// 1. 优先使用与 app exe 同目录的 ffmpeg(.exe) (Windows 打包随附);
@@ -2008,45 +2034,55 @@ class _DetailBodyState extends State<_DetailBody> {
   }
 
   /// Windows/Linux 桌面回退: 逐帧 PNG 写入 `exports/<base>/` 子目录.
-  Future<void> _exportAllFramesAsPngBatch({
-    bool setExportingFlag = true,
-  }) async {
-    final r = _reader;
-    if (r == null) return;
-    if (setExportingFlag) setState(() => _exporting = true);
-    try {
-      final base = p.basenameWithoutExtension(widget.item.path);
-      final root = await _ensureExportRoot();
-      final subDir = Directory(p.join(root.path, base));
-      if (!await subDir.exists()) await subDir.create(recursive: true);
-      final trackingState = (_trackHotSpot || _trackColdSpot)
-          ? _VideoExtremeTrackingState()
-          : null;
-      int ok = 0;
-      for (var i = 0; i < r.frameCount; i++) {
-        final f = await r.readFrame(i);
-        final baked = await _bakeFrame(f, r.meta, trackingState: trackingState);
-        if (baked == null) continue;
-        final (bytes, ext) = baked;
-        final file = File(
-          p.join(subDir.path, '${base}_f${i.toString().padLeft(4, '0')}.$ext'),
-        );
-        await file.writeAsBytes(bytes);
-        ok++;
-        if (!mounted) return;
-        if (i % 5 == 0) {
-          BananaToast.show(context, '导出中 $i / ${r.frameCount} ...');
-        }
-      }
-      if (!mounted) return;
-      BananaToast.show(context, '已导出 $ok 帧到 ${subDir.path}');
-    } catch (e) {
-      if (!mounted) return;
-      BananaToast.show(context, '批量导出失败: $e');
-    } finally {
-      if (setExportingFlag && mounted) setState(() => _exporting = false);
-    }
-  }
+  Future<void> _exportAllFramesAsPngBatch({bool setExportingFlag = true}) =>
+      AppLog.run(
+        'host.gallery.local.exportAllFramesAsPngBatch',
+        '_exportAllFramesAsPngBatch',
+        () async {
+          final r = _reader;
+          if (r == null) return;
+          if (setExportingFlag) setState(() => _exporting = true);
+          try {
+            final base = p.basenameWithoutExtension(widget.item.path);
+            final root = await _ensureExportRoot();
+            final subDir = Directory(p.join(root.path, base));
+            if (!await subDir.exists()) await subDir.create(recursive: true);
+            final trackingState = (_trackHotSpot || _trackColdSpot)
+                ? _VideoExtremeTrackingState()
+                : null;
+            int ok = 0;
+            for (var i = 0; i < r.frameCount; i++) {
+              final f = await r.readFrame(i);
+              final baked = await _bakeFrame(
+                f,
+                r.meta,
+                trackingState: trackingState,
+              );
+              if (baked == null) continue;
+              final (bytes, ext) = baked;
+              final file = File(
+                p.join(
+                  subDir.path,
+                  '${base}_f${i.toString().padLeft(4, '0')}.$ext',
+                ),
+              );
+              await file.writeAsBytes(bytes);
+              ok++;
+              if (!mounted) return;
+              if (i % 5 == 0) {
+                BananaToast.show(context, '导出中 $i / ${r.frameCount} ...');
+              }
+            }
+            if (!mounted) return;
+            BananaToast.show(context, '已导出 $ok 帧到 ${subDir.path}');
+          } catch (e) {
+            if (!mounted) return;
+            BananaToast.show(context, '批量导出失败: $e');
+          } finally {
+            if (setExportingFlag && mounted) setState(() => _exporting = false);
+          }
+        },
+      );
 
   @override
   Widget build(BuildContext context) {

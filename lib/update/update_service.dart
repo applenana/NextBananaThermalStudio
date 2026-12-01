@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../logging/app_log_service.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -49,7 +50,18 @@ class AppUpdateSnapshot {
 }
 
 class AppUpdateService {
-  AppUpdateService._();
+  AppUpdateService._() {
+    snapshot.addListener(() {
+      final value = snapshot.value;
+      AppLog.status(
+        'host.update.application',
+        value.phase.name,
+        message: value.message,
+        progress: value.progress,
+        error: value.phase.name == 'error',
+      );
+    });
+  }
 
   static const _compiledReleaseVersion = String.fromEnvironment(
     'APP_RELEASE_VERSION',
@@ -177,12 +189,14 @@ class AppUpdateService {
   }
 
   Future<void> setAutomaticCheckEnabled(bool enabled) async {
+    AppLog.info('host.update.application.action', '自动更新检查=$enabled');
     await initialize();
     automaticCheckEnabled.value = enabled;
     await _preferences?.setBool(_autoCheckKey, enabled);
   }
 
   Future<void> ignoreVersion(String tagName) async {
+    AppLog.info('host.update.application.action', '忽略版本 $tagName');
     await initialize();
     await _preferences?.setString(_ignoredVersionKey, tagName);
     snapshot.value = const AppUpdateSnapshot(
@@ -192,6 +206,7 @@ class AppUpdateService {
   }
 
   Future<void> resetPreferences() async {
+    AppLog.info('host.update.application.action', '重置更新设置');
     await initialize();
     await _preferences?.remove(_autoCheckKey);
     await _preferences?.remove(_ignoredVersionKey);
@@ -264,7 +279,8 @@ class AppUpdateService {
             '${fetched.isSingleMirrorFallback ? '（未交叉验证）' : ''}',
       );
       return info;
-    } catch (error) {
+    } catch (error, stack) {
+      AppLog.error('host.update.application', error, stack);
       snapshot.value = AppUpdateSnapshot(
         phase: AppUpdatePhase.error,
         message: '${_friendlyError(error)}；将在 1 分钟后自动重试',
@@ -284,8 +300,12 @@ class AppUpdateService {
         '官方 GitHub',
         isSingleMirrorFallback: false,
       );
-    } catch (error) {
-      debugPrint('Official GitHub update check failed: $error');
+    } catch (error, stack) {
+      AppLog.error('host.update.application', error, stack);
+      AppLog.warning(
+        'host.update.application.source',
+        'Official GitHub update check failed: $error',
+      );
     }
 
     snapshot.value = const AppUpdateSnapshot(
@@ -311,7 +331,10 @@ class AppUpdateService {
                 : '${attempt.source.label}=${attempt.error}',
           )
           .join('；');
-      debugPrint('Update mirror consensus failed: $details');
+      AppLog.warning(
+        'host.update.application.source',
+        'Update mirror consensus failed: $details',
+      );
       if (responses.isEmpty) {
         throw UpdateSourceException(
           '官方源和 ${_metadataMirrorSources.length} 个更新镜像均未返回有效版本信息',
@@ -345,8 +368,12 @@ class AppUpdateService {
           timeout: const Duration(seconds: 15),
         ),
       );
-    } catch (error) {
-      debugPrint('${source.label} update check failed: $error');
+    } catch (error, stack) {
+      AppLog.error('host.update.application', error, stack);
+      AppLog.warning(
+        'host.update.application.source',
+        '${source.label} update check failed: $error',
+      );
       return _ReleaseAttempt(source: source, error: _friendlyError(error));
     }
   }
@@ -402,7 +429,8 @@ class AppUpdateService {
       _downloadCancelled = false;
       final file = await _download(info, asset);
       await _launchInstaller(file, info);
-    } catch (error) {
+    } catch (error, stack) {
+      AppLog.error('host.update.application', error, stack);
       if (_downloadCancelled) {
         snapshot.value = AppUpdateSnapshot(
           phase: AppUpdatePhase.cancelled,
@@ -421,6 +449,7 @@ class AppUpdateService {
   }
 
   void cancelDownload() {
+    AppLog.info('host.update.application.action', '请求取消更新下载');
     if (snapshot.value.phase != AppUpdatePhase.downloading) return;
     _downloadCancelled = true;
     _downloadClient?.close(force: true);
@@ -491,11 +520,15 @@ class AppUpdateService {
           downloadedFile: destination,
         );
         return destination;
-      } catch (error) {
+      } catch (error, stack) {
+        AppLog.error('host.update.application', error, stack);
         if (await partial.exists()) await partial.delete();
         if (_downloadCancelled) rethrow;
         errors.add('${source.label}：${_friendlyError(error)}');
-        debugPrint('${source.label} update download failed: $error');
+        AppLog.warning(
+          'host.update.application.source',
+          '${source.label} update download failed: $error',
+        );
       }
     }
     throw UpdateDownloadException('所有更新下载源均失败：${errors.join('；')}');

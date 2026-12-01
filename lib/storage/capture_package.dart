@@ -31,6 +31,7 @@
 /// 不再向后兼容 v1: 升级期间旧包请丢弃或重新生成.
 library;
 
+import '../logging/app_log_service.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -485,41 +486,44 @@ class CapturePackageReader {
   }
 
   /// 仅修改 meta.note (重命名/备注编辑场景). 其他字段保持原值.
-  static Future<void> editNote(String path, String newNote) async {
-    final raf = await File(path).open(mode: FileMode.append);
-    try {
-      await raf.setPosition(0);
-      final m = await raf.read(4);
-      if (m.length < 4 ||
-          m[0] != 0x42 ||
-          m[1] != 0x54 ||
-          m[2] != 0x50 ||
-          m[3] != 0x4B) {
-        throw const FormatException('not a BTPK package');
-      }
-      await raf.setPosition(8);
-      final lenBuf = await raf.read(4);
-      final metaLen = ByteData.sublistView(lenBuf).getUint32(0, Endian.little);
-      final metaStart = await raf.position();
-      final metaBuf = await raf.read(metaLen);
-      final raw = utf8.decode(metaBuf).trimRight();
-      final meta = CaptureMeta.fromJson(
-        jsonDecode(raw) as Map<String, dynamic>,
-      );
-      final updated = meta.copyWith(note: newNote);
-      final newJson = utf8.encode(jsonEncode(updated.toJson()));
-      if (newJson.length > metaLen) {
-        throw StateError('备注太长, 超出预留空间 ${metaLen - newJson.length}B');
-      }
-      await raf.setPosition(metaStart);
-      final pad = metaLen - newJson.length;
-      final out = BytesBuilder(copy: false)
-        ..add(newJson)
-        ..add(List<int>.filled(pad, 0x20));
-      await raf.writeFrom(out.toBytes());
-      await raf.flush();
-    } finally {
-      await raf.close();
-    }
-  }
+  static Future<void> editNote(String path, String newNote) =>
+      AppLog.run('host.storage.gallery.editNote', 'editNote', () async {
+        final raf = await File(path).open(mode: FileMode.append);
+        try {
+          await raf.setPosition(0);
+          final m = await raf.read(4);
+          if (m.length < 4 ||
+              m[0] != 0x42 ||
+              m[1] != 0x54 ||
+              m[2] != 0x50 ||
+              m[3] != 0x4B) {
+            throw const FormatException('not a BTPK package');
+          }
+          await raf.setPosition(8);
+          final lenBuf = await raf.read(4);
+          final metaLen = ByteData.sublistView(
+            lenBuf,
+          ).getUint32(0, Endian.little);
+          final metaStart = await raf.position();
+          final metaBuf = await raf.read(metaLen);
+          final raw = utf8.decode(metaBuf).trimRight();
+          final meta = CaptureMeta.fromJson(
+            jsonDecode(raw) as Map<String, dynamic>,
+          );
+          final updated = meta.copyWith(note: newNote);
+          final newJson = utf8.encode(jsonEncode(updated.toJson()));
+          if (newJson.length > metaLen) {
+            throw StateError('备注太长, 超出预留空间 ${metaLen - newJson.length}B');
+          }
+          await raf.setPosition(metaStart);
+          final pad = metaLen - newJson.length;
+          final out = BytesBuilder(copy: false)
+            ..add(newJson)
+            ..add(List<int>.filled(pad, 0x20));
+          await raf.writeFrom(out.toBytes());
+          await raf.flush();
+        } finally {
+          await raf.close();
+        }
+      });
 }

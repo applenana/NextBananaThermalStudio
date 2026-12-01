@@ -30,6 +30,7 @@ import 'render/ai_super_resolution.dart';
 import 'serial/serial_service.dart';
 import 'serial/identity_handshake.dart';
 import 'storage/capture_service.dart';
+import 'logging/app_log_service.dart';
 import 'temperature/temperature_history_store.dart';
 import 'temperature/temperature_recorder.dart';
 import 'package:geolocator/geolocator.dart' as geo;
@@ -39,8 +40,14 @@ enum ConnectionStatus { disconnected, scanning, connecting, connected }
 class LogEntry {
   final DateTime time;
   final String level; // info / warn / err / tx / rx
+  final String category;
   final String text;
-  const LogEntry(this.time, this.level, this.text);
+  const LogEntry(
+    this.time,
+    this.level,
+    this.text, {
+    this.category = 'host.general',
+  });
 }
 
 class AppState extends ChangeNotifier {
@@ -58,6 +65,8 @@ class AppState extends ChangeNotifier {
       TemperatureAlarmAudioController();
   late final FrameParser _parser;
   bool _disposed = false;
+  Timer? _renderLogTimer;
+  String? _pendingRenderLog;
 
   StreamSubscription<Uint8List>? _byteSub;
   StreamSubscription<Uint8List>? _alarmModuleByteSub;
@@ -182,6 +191,11 @@ class AppState extends ChangeNotifier {
   void setInterpolateLive(bool value) {
     if (_interpolateLive == value) return;
     _interpolateLive = value;
+    _log(
+      'info',
+      '实时画面插值${value ? '已开启' : '已关闭'}',
+      category: 'host.display.interpolation',
+    );
     notifyListeners();
   }
 
@@ -228,6 +242,11 @@ class AppState extends ChangeNotifier {
       return;
     }
     realtimeAi.setEnabled(enabled);
+    _log(
+      'info',
+      '实时 AI${enabled ? '已开启' : '已关闭'}',
+      category: 'host.display.ai',
+    );
     _submitRealtimeAi();
   }
 
@@ -251,6 +270,7 @@ class AppState extends ChangeNotifier {
     _kMin.reset();
     _kAvg.reset();
     _kPix.reset();
+    AppLog.info('host.display.ai.preset', '应用实时 AI 预设');
     if (realtimeAiEnabled) {
       realtimeAi.clear();
     } else {
@@ -329,7 +349,9 @@ class AppState extends ChangeNotifier {
   ///
   /// 返回 true 表示连接成功. 若已连接会先断开重连. 探测期间会刷新 UI 显示
   /// "正在搜索 COMx" 进度日志.
-  Future<bool> autoSearchAndConnect({int baud = 115200}) async {
+  Future<bool> autoSearchAndConnect({
+    int baud = 115200,
+  }) => AppLog.run('host.connection.scan', '自动搜索设备 @ $baud bps', () async {
     if (_disposed || _connectInProgress) return false;
     if (status == ConnectionStatus.connected) {
       await disconnect();
@@ -419,9 +441,12 @@ class AppState extends ChangeNotifier {
       }
       return false;
     }
-  }
+  });
 
-  Future<void> connect(String portName, {int baud = 115200}) async {
+  Future<void> connect(
+    String portName, {
+    int baud = 115200,
+  }) => AppLog.run('host.device.connect', 'connect', () async {
     // Reserve the operation before its first await (scan cancellation or
     // disconnect), so repeated clicks cannot open/close the same handle twice.
     if (_disposed || _connectInProgress) return;
@@ -438,7 +463,7 @@ class AppState extends ChangeNotifier {
     } finally {
       _connectInProgress = false;
     }
-  }
+  });
 
   Future<void> _connect(String portName, {required int baud}) async {
     if (alarmModuleConnected && alarmModulePort == portName) {
@@ -568,17 +593,18 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> disconnect() async {
-    ++_searchGeneration;
-    try {
-      await SerialService.cancelSearch();
-    } catch (e) {
-      if (!_disposed) _log('err', '停止搜索：$e');
-    }
-    _userDisconnect = true;
-    _stopReconnectLoop();
-    await _teardownConnection(reason: '已断开串口');
-  }
+  Future<void> disconnect() =>
+      AppLog.run('host.device.disconnect', 'disconnect', () async {
+        ++_searchGeneration;
+        try {
+          await SerialService.cancelSearch();
+        } catch (e) {
+          if (!_disposed) _log('err', '停止搜索：$e');
+        }
+        _userDisconnect = true;
+        _stopReconnectLoop();
+        await _teardownConnection(reason: '已断开串口');
+      });
 
   /// 内部: 拆除当前连接资源 (不改 _userDisconnect / 不动重连逻辑).
   Future<void> _teardownConnection({required String reason}) async {
@@ -1254,85 +1280,98 @@ class AppState extends ChangeNotifier {
         .toList(growable: false);
   }
 
-  Future<void> connectAlarmModule(String portName, {int baud = 115200}) async {
-    if (portName == currentPort) {
-      throw StateError('蜂鸣器模块不能与热成像设备使用同一个串口');
-    }
-    await disconnectAlarmModule(clearBeforeClose: true);
-    alarmModuleLastError = null;
-    try {
-      await _alarmModuleSerial.open(portName, baud: baud);
-      _alarmModuleByteSub = _alarmModuleSerial.bytesStream.listen(
-        (_) {},
-        onError: (Object error) => _handleAlarmModuleDisconnect(error),
-        onDone: () => _handleAlarmModuleDisconnect(StateError('串口读取已结束')),
-        cancelOnError: false,
-      );
-      alarmModuleConnected = true;
-      alarmModulePort = portName;
-      alarmModuleBaud = baud;
-      _log('info', 'USB 蜂鸣器模块已连接: $portName @ $baud');
+  Future<void> connectAlarmModule(
+    String portName, {
+    int baud = 115200,
+  }) => AppLog.run(
+    'host.device.connectAlarmModule',
+    'connectAlarmModule',
+    () async {
+      if (portName == currentPort) {
+        throw StateError('蜂鸣器模块不能与热成像设备使用同一个串口');
+      }
+      await disconnectAlarmModule(clearBeforeClose: true);
+      alarmModuleLastError = null;
+      try {
+        await _alarmModuleSerial.open(portName, baud: baud);
+        _alarmModuleByteSub = _alarmModuleSerial.bytesStream.listen(
+          (_) {},
+          onError: (Object error) => _handleAlarmModuleDisconnect(error),
+          onDone: () => _handleAlarmModuleDisconnect(StateError('串口读取已结束')),
+          cancelOnError: false,
+        );
+        alarmModuleConnected = true;
+        alarmModulePort = portName;
+        alarmModuleBaud = baud;
+        _log('info', 'USB 蜂鸣器模块已连接: $portName @ $baud');
 
-      // A module can be hot-plugged while an alarm is active. Send both
-      // channel snapshots immediately so its buzzer state is deterministic.
-      _forwardTemperatureAlarmEvent(
-        TemperatureAlarmEvent(
-          kind: TemperatureAlarmKind.high,
-          active: highAlarmActive,
-          temperature: highAlarmTemperature ?? tMax,
-        ),
-      );
-      _forwardTemperatureAlarmEvent(
-        TemperatureAlarmEvent(
-          kind: TemperatureAlarmKind.low,
-          active: lowAlarmActive,
-          temperature: lowAlarmTemperature ?? tMin,
-        ),
-      );
-      notifyListeners();
-    } catch (error) {
-      alarmModuleConnected = false;
-      alarmModulePort = null;
-      alarmModuleLastError = error.toString();
+        // A module can be hot-plugged while an alarm is active. Send both
+        // channel snapshots immediately so its buzzer state is deterministic.
+        _forwardTemperatureAlarmEvent(
+          TemperatureAlarmEvent(
+            kind: TemperatureAlarmKind.high,
+            active: highAlarmActive,
+            temperature: highAlarmTemperature ?? tMax,
+          ),
+        );
+        _forwardTemperatureAlarmEvent(
+          TemperatureAlarmEvent(
+            kind: TemperatureAlarmKind.low,
+            active: lowAlarmActive,
+            temperature: lowAlarmTemperature ?? tMin,
+          ),
+        );
+        notifyListeners();
+      } catch (error) {
+        alarmModuleConnected = false;
+        alarmModulePort = null;
+        alarmModuleLastError = error.toString();
+        await _alarmModuleByteSub?.cancel();
+        _alarmModuleByteSub = null;
+        await _alarmModuleSerial.close();
+        notifyListeners();
+        rethrow;
+      }
+    },
+  );
+
+  Future<void> disconnectAlarmModule({
+    bool clearBeforeClose = true,
+  }) => AppLog.run(
+    'host.device.disconnectAlarmModule',
+    'disconnectAlarmModule',
+    () async {
+      if (clearBeforeClose && alarmModuleConnected) {
+        _forwardTemperatureAlarmEvent(
+          TemperatureAlarmEvent(
+            kind: TemperatureAlarmKind.high,
+            active: false,
+            temperature: highAlarmTemperature ?? tMax,
+          ),
+        );
+        _forwardTemperatureAlarmEvent(
+          TemperatureAlarmEvent(
+            kind: TemperatureAlarmKind.low,
+            active: false,
+            temperature: lowAlarmTemperature ?? tMin,
+          ),
+        );
+        // Android USB writes are submitted asynchronously. Give the two tiny
+        // clear packets a chance to leave before closing the port.
+        if (Platform.isAndroid) {
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        }
+      }
       await _alarmModuleByteSub?.cancel();
       _alarmModuleByteSub = null;
       await _alarmModuleSerial.close();
+      final previous = alarmModulePort;
+      alarmModuleConnected = false;
+      alarmModulePort = null;
+      if (previous != null) _log('info', 'USB 蜂鸣器模块已断开: $previous');
       notifyListeners();
-      rethrow;
-    }
-  }
-
-  Future<void> disconnectAlarmModule({bool clearBeforeClose = true}) async {
-    if (clearBeforeClose && alarmModuleConnected) {
-      _forwardTemperatureAlarmEvent(
-        TemperatureAlarmEvent(
-          kind: TemperatureAlarmKind.high,
-          active: false,
-          temperature: highAlarmTemperature ?? tMax,
-        ),
-      );
-      _forwardTemperatureAlarmEvent(
-        TemperatureAlarmEvent(
-          kind: TemperatureAlarmKind.low,
-          active: false,
-          temperature: lowAlarmTemperature ?? tMin,
-        ),
-      );
-      // Android USB writes are submitted asynchronously. Give the two tiny
-      // clear packets a chance to leave before closing the port.
-      if (Platform.isAndroid) {
-        await Future<void>.delayed(const Duration(milliseconds: 40));
-      }
-    }
-    await _alarmModuleByteSub?.cancel();
-    _alarmModuleByteSub = null;
-    await _alarmModuleSerial.close();
-    final previous = alarmModulePort;
-    alarmModuleConnected = false;
-    alarmModulePort = null;
-    if (previous != null) _log('info', 'USB 蜂鸣器模块已断开: $previous');
-    notifyListeners();
-  }
+    },
+  );
 
   void _handleAlarmModuleDisconnect(Object error) {
     if (!alarmModuleConnected && alarmModulePort == null) return;
@@ -1926,6 +1965,7 @@ class AppState extends ChangeNotifier {
       );
       return;
     }
+    AppLog.info('device.stream.thermal', '热像推流${on ? '开启' : '关闭'}');
     thermalStreamEnabled = on;
     if (on) {
       // 每次开启都重新查询，避免设备端在上次关闭期间通过菜单修改参数后，
@@ -1971,6 +2011,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    AppLog.info('device.stream.visible', '可见光推流${on ? '开启' : '关闭'}');
     visibleStreamEnabled = on;
     if (on) {
       sendCommand('vstream');
@@ -2079,6 +2120,17 @@ class AppState extends ChangeNotifier {
   /// 更新渲染参数 (任意字段). UI 控件调用.
   void updateRenderParams(RenderParams p) {
     renderParams = p;
+    _pendingRenderLog =
+        'colormap=${p.colormapName}, curve=${p.mappingCurve}, '
+        'scale=${p.upsampleScale}/${p.upsampleMethod.name}, '
+        'bilateral=${p.bilateralEnabled}, stripes=${p.stripeSuppressionEnabled}, '
+        'fusion=${p.fusion.mode.name}';
+    _renderLogTimer?.cancel();
+    _renderLogTimer = Timer(const Duration(milliseconds: 900), () {
+      final message = _pendingRenderLog;
+      if (message != null) AppLog.info('host.display.render', message);
+      _pendingRenderLog = null;
+    });
     realtimeAi.clear();
     _submitRealtimeAi();
     notifyListeners();
@@ -2099,12 +2151,14 @@ class AppState extends ChangeNotifier {
       _kMin.reset();
       _kAvg.reset();
     }
+    _log('info', '温度统计平滑${v ? '已开启' : '已关闭'}', category: 'host.display.filter');
     notifyListeners();
   }
 
   void setKalmanPixel(bool v) {
     kalmanPixelEnabled = v;
     if (!v) _kPix.reset();
+    _log('info', '像素平滑${v ? '已开启' : '已关闭'}', category: 'host.display.filter');
     notifyListeners();
   }
 
@@ -2137,10 +2191,56 @@ class AppState extends ChangeNotifier {
     return false;
   }
 
-  void _log(String level, String text) {
+  String _categoryForLog(String level, String text) {
+    if (level == 'tx') return 'device.serial.command';
+    if (level == 'rx') return 'device.serial.response';
+    final value = text.toLowerCase();
+    if (text.contains('校准') || value.contains('calibration')) {
+      return 'device.calibration';
+    }
+    if (text.contains('报警') || text.contains('蜂鸣')) {
+      return 'device.alarm';
+    }
+    if (text.contains('图库') || text.contains('图片') || text.contains('照片')) {
+      return 'device.gallery';
+    }
+    if (text.contains('拍摄') || text.contains('录制')) {
+      return 'device.capture';
+    }
+    if (text.contains('可见光')) return 'device.camera';
+    if (text.contains('推流') || value.contains('stream')) {
+      return 'device.stream';
+    }
+    if (text.contains('串口') ||
+        text.contains('连接') ||
+        text.contains('搜索') ||
+        text.contains('重连') ||
+        text.contains('探测') ||
+        text.contains('断开')) {
+      return 'host.connection.serial';
+    }
+    if (level == 'err') return 'host.error';
+    if (text.contains('设备信息') || text.contains('激活')) {
+      return 'device.identity';
+    }
+    return 'host.general';
+  }
+
+  void _log(String level, String text, {String? category}) {
     text = publicStarThermalText(text);
+    final time = DateTime.now();
+    final resolvedCategory = category ?? _categoryForLog(level, text);
+    // Persist heartbeat traffic even when it is hidden from the live console:
+    // stream start/stop feedback is often useful when diagnosing a failure.
+    unawaited(
+      AppLogService.instance.write(
+        level: level,
+        category: resolvedCategory,
+        message: text,
+      ),
+    );
     if (hideHeartbeatLog && _isHeartbeatTraffic(level, text)) return;
-    logs.add(LogEntry(DateTime.now(), level, text));
+    logs.add(LogEntry(time, level, text, category: resolvedCategory));
     while (logs.length > maxLogs) {
       logs.removeAt(0);
     }
@@ -2155,6 +2255,13 @@ class AppState extends ChangeNotifier {
 
   void clearLogs() {
     logs.clear();
+    unawaited(
+      AppLogService.instance.write(
+        level: 'info',
+        category: 'host.logging.console',
+        message: '用户清空了实时控制台；持久化日志文件仍保留完整记录',
+      ),
+    );
     notifyListeners();
   }
 
@@ -2336,7 +2443,7 @@ class AppState extends ChangeNotifier {
   /// 拉取片上图片列表. 发送 `check\n`, 等待 JSON 响应, 解析为 [PhotoMeta] 列表.
   Future<List<PhotoMeta>> fetchPhotoList({
     Duration timeout = const Duration(seconds: 4),
-  }) async {
+  }) => AppLog.run('host.device.fetchPhotoList', 'fetchPhotoList', () async {
     if (isStarThermal) throw StateError('请使用 StarThermal 设备入口');
     if (!_serial.isOpen) throw StateError('串口未连接');
     if (_photoMode) throw StateError('图库忙, 请稍候');
@@ -2394,7 +2501,7 @@ class AppState extends ChangeNotifier {
     if (hadTherm) setThermalStream(true);
     if (hadVis) setVisibleStream(true);
     return out;
-  }
+  });
 
   /// 下载一张图片原始数据 (size 字节). 通过 [onProgress] 回报进度.
   ///
@@ -2406,7 +2513,7 @@ class AppState extends ChangeNotifier {
     void Function(int received, int total)? onProgress,
     void Function(Uint8List headBytes)? onEarlyBytes,
     Duration timeout = const Duration(seconds: 30),
-  }) async {
+  }) => AppLog.run('host.device.downloadPhoto', 'downloadPhoto', () async {
     if (isStarThermal) throw StateError('请使用 StarThermal 设备入口');
     if (!_serial.isOpen) throw StateError('串口未连接');
     if (_photoMode) throw StateError('图库忙, 请稍候');
@@ -2444,13 +2551,15 @@ class AppState extends ChangeNotifier {
       if (hadVis) setVisibleStream(true);
       rethrow;
     }
-  }
+  });
 
   // ============================================================
 
   @override
   Future<void> dispose() async {
     MobileAiSettings.preferred.removeListener(_submitRealtimeAi);
+    _renderLogTimer?.cancel();
+    _renderLogTimer = null;
     _disposed = true;
     ++_connectionGeneration;
     ++_searchGeneration;
@@ -2485,6 +2594,7 @@ class AppState extends ChangeNotifier {
     starthermal?.dispose();
     starthermal = null;
     await _serial.dispose();
+    await AppLogService.instance.flush();
     super.dispose();
   }
 
@@ -2501,66 +2611,72 @@ class AppState extends ChangeNotifier {
   /// 把当前最新一帧打包成 photo `.btpkg`. 返回写入路径.
   /// 槽位独立: 当前没有热成像就只存可见光, 没有可见光就只存热成像,
   /// 两者都没有时会写出一个空帧 (slotMask=0) — 用户主动关停两路推流时仍可"占位拍摄".
-  Future<String> capturePhoto({String note = ''}) async {
-    final tf = thermalFrame;
-    final hasThermal = tf != null && tf.isNotEmpty;
-    final hasVisible =
-        supportsVisibleLight && visibleRgb888 != null && visibleWidth > 0;
-    // 触发后台刷新, 不阻塞.
-    unawaited(_refreshLocationCache());
-    final path = await CaptureService.instance.takePhoto(
-      thermal: hasThermal ? tf : null,
-      thermalW: thermalWidth,
-      thermalH: thermalHeight,
-      visibleRgb888: hasVisible ? visibleRgb888 : null,
-      visibleW: hasVisible ? visibleWidth : 0,
-      visibleH: hasVisible ? visibleHeight : 0,
-      lat: _cachedLat,
-      lng: _cachedLng,
-      alt: _cachedAlt,
-      place: _cachedPlace,
-      deviceSn: deviceSerial,
-      note: note,
-      renderParams: renderParams.toJson(),
-    );
-    final slotsLabel = [if (hasThermal) '热', if (hasVisible) '可见'].join('+');
-    _log('info', '拍摄成功 [${slotsLabel.isEmpty ? "空帧" : slotsLabel}]: $path');
-    notifyListeners();
-    return path;
-  }
+  Future<String> capturePhoto({String note = ''}) => AppLog.run(
+    'host.device.capturePhoto',
+    'capturePhoto',
+    () async {
+      final tf = thermalFrame;
+      final hasThermal = tf != null && tf.isNotEmpty;
+      final hasVisible =
+          supportsVisibleLight && visibleRgb888 != null && visibleWidth > 0;
+      // 触发后台刷新, 不阻塞.
+      unawaited(_refreshLocationCache());
+      final path = await CaptureService.instance.takePhoto(
+        thermal: hasThermal ? tf : null,
+        thermalW: thermalWidth,
+        thermalH: thermalHeight,
+        visibleRgb888: hasVisible ? visibleRgb888 : null,
+        visibleW: hasVisible ? visibleWidth : 0,
+        visibleH: hasVisible ? visibleHeight : 0,
+        lat: _cachedLat,
+        lng: _cachedLng,
+        alt: _cachedAlt,
+        place: _cachedPlace,
+        deviceSn: deviceSerial,
+        note: note,
+        renderParams: renderParams.toJson(),
+      );
+      final slotsLabel = [if (hasThermal) '热', if (hasVisible) '可见'].join('+');
+      _log('info', '拍摄成功 [${slotsLabel.isEmpty ? "空帧" : slotsLabel}]: $path');
+      notifyListeners();
+      return path;
+    },
+  );
 
   /// 开始录制. 录制期间由内部 30fps 计时器周期采样当前槽位状态, 与推流开关无耦合.
-  Future<String> startRecording({String note = ''}) async {
-    if (isRecording) throw StateError('已经在录制中');
-    unawaited(_refreshLocationCache());
-    final path = await CaptureService.instance.startRecording(
-      thermalW: thermalWidth,
-      thermalH: thermalHeight,
-      visibleW: supportsVisibleLight ? visibleWidth : 0,
-      visibleH: supportsVisibleLight ? visibleHeight : 0,
-      lat: _cachedLat,
-      lng: _cachedLng,
-      alt: _cachedAlt,
-      place: _cachedPlace,
-      deviceSn: deviceSerial,
-      note: note,
-      renderParams: renderParams.toJson(),
-    );
-    _startRecordTicker();
-    _log('info', '开始录制: $path');
-    notifyListeners();
-    return path;
-  }
+  Future<String> startRecording({String note = ''}) =>
+      AppLog.run('host.device.startRecording', 'startRecording', () async {
+        if (isRecording) throw StateError('已经在录制中');
+        unawaited(_refreshLocationCache());
+        final path = await CaptureService.instance.startRecording(
+          thermalW: thermalWidth,
+          thermalH: thermalHeight,
+          visibleW: supportsVisibleLight ? visibleWidth : 0,
+          visibleH: supportsVisibleLight ? visibleHeight : 0,
+          lat: _cachedLat,
+          lng: _cachedLng,
+          alt: _cachedAlt,
+          place: _cachedPlace,
+          deviceSn: deviceSerial,
+          note: note,
+          renderParams: renderParams.toJson(),
+        );
+        _startRecordTicker();
+        _log('info', '开始录制: $path');
+        notifyListeners();
+        return path;
+      });
 
-  Future<String?> stopRecording() async {
-    _stopRecordTicker();
-    final path = await CaptureService.instance.stopRecording();
-    if (path != null) {
-      _log('info', '录制结束: $path');
-    }
-    notifyListeners();
-    return path;
-  }
+  Future<String?> stopRecording() =>
+      AppLog.run('host.device.stopRecording', 'stopRecording', () async {
+        _stopRecordTicker();
+        final path = await CaptureService.instance.stopRecording();
+        if (path != null) {
+          _log('info', '录制结束: $path');
+        }
+        notifyListeners();
+        return path;
+      });
 
   // 录制采样器: 固定 ~30 FPS, 每 tick 把当前槽位 (任一可缺席) 推给 CaptureService.
   Timer? _recordTicker;

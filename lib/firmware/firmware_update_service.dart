@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../logging/app_log_service.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -110,7 +111,18 @@ class CustomFirmwareImage {
 }
 
 class FirmwareUpdateService {
-  FirmwareUpdateService._();
+  FirmwareUpdateService._() {
+    snapshot.addListener(() {
+      final value = snapshot.value;
+      AppLog.status(
+        'host.update.firmware',
+        value.phase.name,
+        message: value.message,
+        progress: value.progress,
+        error: value.phase.name == 'error',
+      );
+    });
+  }
 
   static final FirmwareUpdateService instance = FirmwareUpdateService._();
 
@@ -251,6 +263,7 @@ class FirmwareUpdateService {
   }
 
   Future<void> setAutomaticCheckEnabled(bool enabled) async {
+    AppLog.info('host.update.firmware.action', '自动更新检查=$enabled');
     await initialize();
     automaticCheckEnabled.value = enabled;
     await _preferences?.setBool(_autoCheckKey, enabled);
@@ -323,6 +336,7 @@ class FirmwareUpdateService {
   }
 
   Future<void> resetPreferences() async {
+    AppLog.info('host.update.firmware.action', '重置更新设置');
     await initialize();
     automaticCheckEnabled.value = true;
     _rememberedVariants.clear();
@@ -408,7 +422,8 @@ class FirmwareUpdateService {
         latest: newer,
         catalog: catalog,
       );
-    } catch (error) {
+    } catch (error, stack) {
+      AppLog.error('host.update.firmware', error, stack);
       snapshot.value = FirmwareUpdateSnapshot(
         phase: FirmwareUpdatePhase.error,
         message: _friendlyError(error),
@@ -532,7 +547,10 @@ class FirmwareUpdateService {
         await app.disconnect();
         final touched = await SerialService.touch1200Bootloader(port);
         if (!touched) {
-          debugPrint('1200-baud bootloader touch failed for $port');
+          AppLog.warning(
+            'host.update.firmware.source',
+            '1200-baud bootloader touch failed for $port',
+          );
         }
         final volume = await Uf2Flasher.waitForSingleRp2040Volume(
           baseline: windowsBaseline.map((item) => item.root.path).toSet(),
@@ -605,7 +623,8 @@ class FirmwareUpdateService {
         target: release,
         message: '烧录完成并已验证设备版本 ${release.tagName}',
       );
-    } catch (error) {
+    } catch (error, stack) {
+      AppLog.error('host.update.firmware', error, stack);
       snapshot.value = FirmwareUpdateSnapshot(
         phase: FirmwareUpdatePhase.error,
         target: release,
@@ -852,7 +871,8 @@ class FirmwareUpdateService {
             ? '自定义 UF2 已写入，设备已重新识别；无法验证第三方固件版本或功能'
             : '自定义 UF2 已提交；设备未被自动识别，请手动检查固件功能和 USB 状态',
       );
-    } catch (error) {
+    } catch (error, stack) {
+      AppLog.error('host.update.firmware', error, stack);
       snapshot.value = FirmwareUpdateSnapshot(
         phase: FirmwareUpdatePhase.error,
         message: _friendlyError(error),
@@ -862,6 +882,7 @@ class FirmwareUpdateService {
   }
 
   void cancelDownload() {
+    AppLog.info('host.update.firmware.action', '请求取消更新下载');
     if (snapshot.value.phase != FirmwareUpdatePhase.downloading) return;
     _cancelDownload = true;
     _downloadClient?.close(force: true);
@@ -888,8 +909,12 @@ class FirmwareUpdateService {
       _catalog = catalog;
       _catalogAt = DateTime.now();
       return catalog;
-    } catch (error) {
-      debugPrint('Official firmware catalog failed: $error');
+    } catch (error, stack) {
+      AppLog.error('host.update.firmware', error, stack);
+      AppLog.warning(
+        'host.update.firmware.source',
+        'Official firmware catalog failed: $error',
+      );
     }
 
     final attempts = await Future.wait(
@@ -902,7 +927,8 @@ class FirmwareUpdateService {
               timeout: const Duration(seconds: 18),
             ),
           );
-        } catch (error) {
+        } catch (error, stack) {
+          AppLog.error('host.update.firmware', error, stack);
           return _FirmwareCatalogAttempt(source: source, error: error);
         }
       }),
@@ -1210,7 +1236,8 @@ class FirmwareUpdateService {
         }
         if (await destination.exists()) await destination.delete();
         return await partial.rename(destination.path);
-      } catch (error) {
+      } catch (error, stack) {
+        AppLog.error('host.update.firmware', error, stack);
         if (await partial.exists()) await partial.delete();
         if (_cancelDownload) throw const HttpException('下载已取消');
         errors.add('${source.label}：${_friendlyError(error)}');

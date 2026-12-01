@@ -8,6 +8,7 @@
 /// 退出，也只可能丢失尚未到达短缓冲刷盘周期的少量采样。
 library;
 
+import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -299,117 +300,142 @@ class TemperatureHistoryStore extends ChangeNotifier {
     DateTime? since,
     DateTime? until,
     int? maxSamples,
-  }) async {
-    final session = _sessionById(sessionId);
-    if (session == null) return const [];
-    if (_activeSession?.id == sessionId) await flush();
-    final file = _samplesFile(sessionId);
-    if (!await file.exists()) return const [];
+  }) => AppLog.run(
+    'host.temperature.history.loadSamples',
+    'loadSamples',
+    () async {
+      final session = _sessionById(sessionId);
+      if (session == null) return const [];
+      if (_activeSession?.id == sessionId) await flush();
+      final file = _samplesFile(sessionId);
+      if (!await file.exists()) return const [];
 
-    final samples = <TemperatureSample>[];
-    await for (final line
-        in file
-            .openRead()
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())) {
-      if (line.trim().isEmpty) continue;
-      try {
-        final sample = TemperatureSample.fromJson(
-          jsonDecode(line) as Map<String, dynamic>,
-        );
-        if (since != null && sample.timestamp.isBefore(since)) continue;
-        if (until != null && sample.timestamp.isAfter(until)) continue;
-        samples.add(sample);
-      } catch (_) {
-        // 跳过单条损坏记录，保留其余可恢复数据。
+      final samples = <TemperatureSample>[];
+      await for (final line
+          in file
+              .openRead()
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())) {
+        if (line.trim().isEmpty) continue;
+        try {
+          final sample = TemperatureSample.fromJson(
+            jsonDecode(line) as Map<String, dynamic>,
+          );
+          if (since != null && sample.timestamp.isBefore(since)) continue;
+          if (until != null && sample.timestamp.isAfter(until)) continue;
+          samples.add(sample);
+        } catch (_) {
+          // 跳过单条损坏记录，保留其余可恢复数据。
+        }
       }
-    }
-    if (maxSamples != null && maxSamples > 1 && samples.length > maxSamples) {
-      final lastIndex = samples.length - 1;
-      return List<TemperatureSample>.generate(maxSamples, (index) {
-        final source = (index * lastIndex / (maxSamples - 1)).round();
-        return samples[source];
-      }, growable: false);
-    }
-    return List.unmodifiable(samples);
-  }
+      if (maxSamples != null && maxSamples > 1 && samples.length > maxSamples) {
+        final lastIndex = samples.length - 1;
+        return List<TemperatureSample>.generate(maxSamples, (index) {
+          final source = (index * lastIndex / (maxSamples - 1)).round();
+          return samples[source];
+        }, growable: false);
+      }
+      return List.unmodifiable(samples);
+    },
+  );
 
-  Future<void> renameSession(String sessionId, String value) async {
-    final clean = value.trim();
-    if (clean.isEmpty) return;
-    final current = _sessionById(sessionId);
-    if (current == null) return;
-    final renamed = current.copyWith(
-      name: clean.length > 80 ? clean.substring(0, 80) : clean,
-    );
-    if (_activeSession?.id == sessionId) _activeSession = renamed;
-    _replaceSession(renamed);
-    notifyListeners();
-    await _enqueue(() => _writeMetadata(renamed));
-  }
+  Future<void> renameSession(String sessionId, String value) => AppLog.run(
+    'host.temperature.history.renameSession',
+    'renameSession',
+    () async {
+      final clean = value.trim();
+      if (clean.isEmpty) return;
+      final current = _sessionById(sessionId);
+      if (current == null) return;
+      final renamed = current.copyWith(
+        name: clean.length > 80 ? clean.substring(0, 80) : clean,
+      );
+      if (_activeSession?.id == sessionId) _activeSession = renamed;
+      _replaceSession(renamed);
+      notifyListeners();
+      await _enqueue(() => _writeMetadata(renamed));
+    },
+  );
 
-  Future<void> deleteSession(String sessionId) async {
-    final current = _sessionById(sessionId);
-    if (current == null) return;
-    if (_activeSession?.id == sessionId) {
-      _finalizeActiveSync();
-      await flush();
-    }
-    _sessions.removeWhere((session) => session.id == sessionId);
-    notifyListeners();
-    final directory = _sessionDirectory(sessionId);
-    await _enqueue(() async {
-      if (await directory.exists()) await directory.delete(recursive: true);
-    });
-  }
-
-  Future<void> deleteSessions(Iterable<String> sessionIds) async {
-    final ids = sessionIds.toSet();
-    final targets = _sessions
-        .where((session) => ids.contains(session.id))
-        .toList(growable: false);
-    if (targets.isEmpty) return;
-
-    if (targets.any((session) => session.id == _activeSession?.id)) {
-      _finalizeActiveSync();
-      await flush();
-    }
-    _sessions.removeWhere((session) => ids.contains(session.id));
-    notifyListeners();
-    await _enqueue(() async {
-      for (final session in targets) {
-        final directory = _sessionDirectory(session.id);
+  Future<void> deleteSession(String sessionId) => AppLog.run(
+    'host.temperature.history.deleteSession',
+    'deleteSession',
+    () async {
+      final current = _sessionById(sessionId);
+      if (current == null) return;
+      if (_activeSession?.id == sessionId) {
+        _finalizeActiveSync();
+        await flush();
+      }
+      _sessions.removeWhere((session) => session.id == sessionId);
+      notifyListeners();
+      final directory = _sessionDirectory(sessionId);
+      await _enqueue(() async {
         if (await directory.exists()) await directory.delete(recursive: true);
-      }
-    });
-  }
+      });
+    },
+  );
 
-  Future<TemperatureHistorySession> importJsonFile(String filePath) async {
-    final source = File(filePath);
-    return importJsonContent(
-      await source.readAsString(),
-      name: p.basenameWithoutExtension(source.path),
-    );
-  }
+  Future<void> deleteSessions(Iterable<String> sessionIds) => AppLog.run(
+    'host.temperature.history.deleteSessions',
+    'deleteSessions',
+    () async {
+      final ids = sessionIds.toSet();
+      final targets = _sessions
+          .where((session) => ids.contains(session.id))
+          .toList(growable: false);
+      if (targets.isEmpty) return;
+
+      if (targets.any((session) => session.id == _activeSession?.id)) {
+        _finalizeActiveSync();
+        await flush();
+      }
+      _sessions.removeWhere((session) => ids.contains(session.id));
+      notifyListeners();
+      await _enqueue(() async {
+        for (final session in targets) {
+          final directory = _sessionDirectory(session.id);
+          if (await directory.exists()) await directory.delete(recursive: true);
+        }
+      });
+    },
+  );
+
+  Future<TemperatureHistorySession> importJsonFile(String filePath) =>
+      AppLog.run(
+        'host.temperature.history.importJsonFile',
+        'importJsonFile',
+        () async {
+          final source = File(filePath);
+          return importJsonContent(
+            await source.readAsString(),
+            name: p.basenameWithoutExtension(source.path),
+          );
+        },
+      );
 
   Future<TemperatureHistorySession> importJsonContent(
     String contents, {
     required String name,
-  }) async {
-    final decoded = jsonDecode(contents);
-    if (decoded is! Map) throw const FormatException('JSON 根节点必须是对象');
-    final payload = Map<String, dynamic>.from(decoded);
-    final rawSamples = payload['samples'];
-    if (rawSamples is! List) {
-      throw const FormatException('JSON 中没有 samples 数组');
-    }
-    final samples = <TemperatureSample>[
-      for (final raw in rawSamples.whereType<Map>())
-        TemperatureSample.fromJson(Map<String, dynamic>.from(raw)),
-    ];
-    if (samples.isEmpty) throw const FormatException('没有可导入的温度采样');
-    return importSamples(samples, name: name);
-  }
+  }) => AppLog.run(
+    'host.temperature.history.importJsonContent',
+    'importJsonContent',
+    () async {
+      final decoded = jsonDecode(contents);
+      if (decoded is! Map) throw const FormatException('JSON 根节点必须是对象');
+      final payload = Map<String, dynamic>.from(decoded);
+      final rawSamples = payload['samples'];
+      if (rawSamples is! List) {
+        throw const FormatException('JSON 中没有 samples 数组');
+      }
+      final samples = <TemperatureSample>[
+        for (final raw in rawSamples.whereType<Map>())
+          TemperatureSample.fromJson(Map<String, dynamic>.from(raw)),
+      ];
+      if (samples.isEmpty) throw const FormatException('没有可导入的温度采样');
+      return importSamples(samples, name: name);
+    },
+  );
 
   Future<TemperatureHistorySession> importSamples(
     List<TemperatureSample> samples, {

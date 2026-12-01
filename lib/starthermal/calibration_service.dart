@@ -1,3 +1,4 @@
+import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -104,10 +105,14 @@ class StarThermalCalibration {
     }
   }
 
-  Future<void> command(String command) async {
-    _check();
-    await usb.bulkWrite(Uint8List.fromList(ascii.encode(command)));
-  }
+  Future<void> command(String command) => AppLog.run(
+    'device.starthermal.calibration.command',
+    'command $command',
+    () async {
+      _check();
+      await usb.bulkWrite(Uint8List.fromList(ascii.encode(command)));
+    },
+  );
 
   static Uint8List pageCommand(String prefix, List<int> words) {
     final bytes = Uint8List(prefix.length + words.length * 2);
@@ -176,44 +181,48 @@ class StarThermalCalibration {
     return out.takeBytes();
   }
 
-  Future<void> initialize() async {
-    onProgress('核对模组身份及 K 图数量', null);
-    identity = await readPage(0x01e9, 14);
-    final actual = ascii
-        .decode(identity!, allowInvalid: true)
-        .replaceAll('\u0000', '')
-        .trim();
-    if (actual.isEmpty || actual != serial) {
-      throw StateError('模组序列号与连接信息不符，停止校准');
-    }
-    mapCount = ByteData.sublistView(
-      await readPage(0x01e8, 2),
-    ).getInt16(0, Endian.little);
-    if (mapCount < 1 || mapCount > 6) throw StateError('不支持的 K 图数：$mapCount');
-    final knotBytes = await readPage(0x01e7, mapCount * 2);
-    final knotData = ByteData.sublistView(knotBytes);
-    fpaKnotsCentiC = List<int>.generate(
-      mapCount,
-      (i) => knotData.getInt16(i * 2, Endian.little),
-    );
-    if (fpaKnotsCentiC
-        .asMap()
-        .entries
-        .skip(1)
-        .any((entry) => fpaKnotsCentiC[entry.key - 1] >= entry.value)) {
-      throw StateError('模组 FPA 温区数据无效，停止校准');
-    }
-    onProgress('读取模组原始 K 区备份', 0);
-    baseline = await readRegion(
-      onBytes: (received, total) =>
-          onProgress('读取原始备份：$received / $total 字节', received / total),
-    );
-    validateRegion(baseline!, mapCount);
-    await directory.create(recursive: true);
-    onProgress('保存备份并校验磁盘文件', null);
-    await _saveBackup();
-    onProgress('已备份 $mapCount 张 K 图，可以采集', 1);
-  }
+  Future<void> initialize() => AppLog.run(
+    'device.starthermal.calibration.initialize',
+    'initialize',
+    () async {
+      onProgress('核对模组身份及 K 图数量', null);
+      identity = await readPage(0x01e9, 14);
+      final actual = ascii
+          .decode(identity!, allowInvalid: true)
+          .replaceAll('\u0000', '')
+          .trim();
+      if (actual.isEmpty || actual != serial) {
+        throw StateError('模组序列号与连接信息不符，停止校准');
+      }
+      mapCount = ByteData.sublistView(
+        await readPage(0x01e8, 2),
+      ).getInt16(0, Endian.little);
+      if (mapCount < 1 || mapCount > 6) throw StateError('不支持的 K 图数：$mapCount');
+      final knotBytes = await readPage(0x01e7, mapCount * 2);
+      final knotData = ByteData.sublistView(knotBytes);
+      fpaKnotsCentiC = List<int>.generate(
+        mapCount,
+        (i) => knotData.getInt16(i * 2, Endian.little),
+      );
+      if (fpaKnotsCentiC
+          .asMap()
+          .entries
+          .skip(1)
+          .any((entry) => fpaKnotsCentiC[entry.key - 1] >= entry.value)) {
+        throw StateError('模组 FPA 温区数据无效，停止校准');
+      }
+      onProgress('读取模组原始 K 区备份', 0);
+      baseline = await readRegion(
+        onBytes: (received, total) =>
+            onProgress('读取原始备份：$received / $total 字节', received / total),
+      );
+      validateRegion(baseline!, mapCount);
+      await directory.create(recursive: true);
+      onProgress('保存备份并校验磁盘文件', null);
+      await _saveBackup();
+      onProgress('已备份 $mapCount 张 K 图，可以采集', 1);
+    },
+  );
 
   Future<void> _saveBackup() async {
     var file = File('${directory.path}/k-original.bin');
@@ -415,65 +424,72 @@ class StarThermalCalibration {
     );
   }
 
-  Future<bool> restoreHistoricalBackup(CalibrationBackupEntry backup) async {
-    _check();
-    if (writing || writeUnverified) {
-      throw StateError('当前存在未核验写入，不能恢复历史备份');
-    }
-    if (previewing || previewRecoveryRequired) {
-      throw StateError('请先停止预览或恢复热像');
-    }
-    var backupIdentityMatches = false;
-    if (backup.identity != null) {
-      try {
-        backupIdentityMatches = _equal(
-          base64Decode(backup.identity!),
-          identity ?? const <int>[],
-        );
-      } catch (_) {
-        backupIdentityMatches = false;
-      }
-    }
-    if (!backup.restorable ||
-        backup.serial != serial ||
-        backup.mapCount != mapCount ||
-        !backupIdentityMatches) {
-      throw StateError(backup.unavailableReason ?? '历史备份与当前模组不匹配');
-    }
-    final root = (historyDirectory ?? directory).absolute.path;
-    final separator = Platform.pathSeparator;
-    final rootPrefix = root.endsWith(separator) ? root : '$root$separator';
-    if (!backup.file.absolute.path.toLowerCase().startsWith(
-      rootPrefix.toLowerCase(),
-    )) {
-      throw StateError('备份文件不在当前设备的本地历史目录中');
-    }
-    onProgress('读取并校验所选历史 K 区备份', null);
-    final restored = await backup.file.readAsBytes();
-    validateRegion(restored, mapCount);
-    final actualHash = sha256.convert(restored).toString();
-    if (restored.length != backup.bytes ||
-        backup.sha256 == null ||
-        actualHash != backup.sha256) {
-      throw StateError('历史备份文件已变化或 SHA-256 校验失败，未写入模组');
-    }
-    if (_equal(restored, baseline!)) {
-      onProgress('所选历史备份与设备当前 K 区一致，无需写入', 1);
-      return false;
-    }
-    await writeVerified(
-      Uint8List.fromList(restored),
-      'restore-historical-backup',
-      recoveryMetadata: {
-        'restoredFrom': backup.path,
-        'restoredSavedAt': backup.savedAt.toUtc().toIso8601String(),
-        'restoredOperation': backup.operation,
-        'restoredState': backup.state,
-        'restoredSha256': backup.sha256,
-      },
-    );
-    return true;
-  }
+  Future<bool> restoreHistoricalBackup(CalibrationBackupEntry backup) =>
+      AppLog.run(
+        'device.starthermal.calibration.restoreHistoricalBackup',
+        'restoreHistoricalBackup',
+        () async {
+          _check();
+          if (writing || writeUnverified) {
+            throw StateError('当前存在未核验写入，不能恢复历史备份');
+          }
+          if (previewing || previewRecoveryRequired) {
+            throw StateError('请先停止预览或恢复热像');
+          }
+          var backupIdentityMatches = false;
+          if (backup.identity != null) {
+            try {
+              backupIdentityMatches = _equal(
+                base64Decode(backup.identity!),
+                identity ?? const <int>[],
+              );
+            } catch (_) {
+              backupIdentityMatches = false;
+            }
+          }
+          if (!backup.restorable ||
+              backup.serial != serial ||
+              backup.mapCount != mapCount ||
+              !backupIdentityMatches) {
+            throw StateError(backup.unavailableReason ?? '历史备份与当前模组不匹配');
+          }
+          final root = (historyDirectory ?? directory).absolute.path;
+          final separator = Platform.pathSeparator;
+          final rootPrefix = root.endsWith(separator)
+              ? root
+              : '$root$separator';
+          if (!backup.file.absolute.path.toLowerCase().startsWith(
+            rootPrefix.toLowerCase(),
+          )) {
+            throw StateError('备份文件不在当前设备的本地历史目录中');
+          }
+          onProgress('读取并校验所选历史 K 区备份', null);
+          final restored = await backup.file.readAsBytes();
+          validateRegion(restored, mapCount);
+          final actualHash = sha256.convert(restored).toString();
+          if (restored.length != backup.bytes ||
+              backup.sha256 == null ||
+              actualHash != backup.sha256) {
+            throw StateError('历史备份文件已变化或 SHA-256 校验失败，未写入模组');
+          }
+          if (_equal(restored, baseline!)) {
+            onProgress('所选历史备份与设备当前 K 区一致，无需写入', 1);
+            return false;
+          }
+          await writeVerified(
+            Uint8List.fromList(restored),
+            'restore-historical-backup',
+            recoveryMetadata: {
+              'restoredFrom': backup.path,
+              'restoredSavedAt': backup.savedAt.toUtc().toIso8601String(),
+              'restoredOperation': backup.operation,
+              'restoredState': backup.state,
+              'restoredSha256': backup.sha256,
+            },
+          );
+          return true;
+        },
+      );
 
   Future<void> saveReport(String name, Map<String, dynamic> values) =>
       File('${directory.path}/$name.json')
@@ -653,38 +669,42 @@ class StarThermalCalibration {
     }
   }
 
-  Future<NucReference> captureReference(String name) async {
-    final frames = await capture(closed: false, count: 100);
-    final totals = List<int>.filled(visiblePixels, 0);
-    final means = <double>[];
-    final settings = <String>{};
-    for (final frame in frames) {
-      var sum = 0;
-      for (var i = 0; i < visiblePixels; i++) {
-        totals[i] += frame.pixels[i + 240];
-        sum += frame.pixels[i + 240];
+  Future<NucReference> captureReference(String name) => AppLog.run(
+    'device.starthermal.calibration.captureReference',
+    'captureReference',
+    () async {
+      final frames = await capture(closed: false, count: 100);
+      final totals = List<int>.filled(visiblePixels, 0);
+      final means = <double>[];
+      final settings = <String>{};
+      for (final frame in frames) {
+        var sum = 0;
+        for (var i = 0; i < visiblePixels; i++) {
+          totals[i] += frame.pixels[i + 240];
+          sum += frame.pixels[i + 240];
+        }
+        means.add(sum / visiblePixels);
+        final d = ByteData.sublistView(frame.parameters);
+        settings.add(
+          [34, 38, 42, 46].map((o) => d.getInt16(o, Endian.little)).join(','),
+        );
       }
-      means.add(sum / visiblePixels);
-      final d = ByteData.sublistView(frame.parameters);
-      settings.add(
-        [34, 38, 42, 46].map((o) => d.getInt16(o, Endian.little)).join(','),
+      if (settings.length != 1) throw StateError('采集期间积分或工作参数发生变化，请重新采集');
+      final reference = NucReference(
+        totals.map((v) => v ~/ frames.length).toList(),
+        settings,
+        means,
       );
-    }
-    if (settings.length != 1) throw StateError('采集期间积分或工作参数发生变化，请重新采集');
-    final reference = NucReference(
-      totals.map((v) => v ~/ frames.length).toList(),
-      settings,
-      means,
-    );
-    _check();
-    await saveReport(name, {
-      'mean': reference.mean,
-      'frameMeans': means,
-      'settings': settings.toList(),
-      'frames': 100,
-    });
-    return reference;
-  }
+      _check();
+      await saveReport(name, {
+        'mean': reference.mean,
+        'frameMeans': means,
+        'settings': settings.toList(),
+        'frames': 100,
+      });
+      return reference;
+    },
+  );
 
   List<int> calculateNuc(NucReference low, NucReference high) {
     if (low.settings.single != high.settings.single) {
@@ -875,125 +895,129 @@ class StarThermalCalibration {
     Uint8List desired,
     String operation, {
     Map<String, dynamic> recoveryMetadata = const {},
-  }) async {
-    if (previewing || previewRecoveryRequired) {
-      throw StateError('请先停止预览或恢复热像');
-    }
-    _check();
-    validateRegion(desired, mapCount);
-    if (writing || writeUnverified) throw StateError('存在未核验写入，请退出恢复并保留备份');
-    if (_equal(desired, baseline!)) throw StateError('没有可写入的变化（零系数不会被标记）');
-    onProgress('重新核对模组身份及完整 K 区', null);
-    await _validateCurrent();
-    final original = Uint8List.fromList(baseline!);
-    final transaction = '${DateTime.now().microsecondsSinceEpoch}';
-    final beforeFile = File('${directory.path}/$transaction-before.bin');
-    await _writeDurableFile(beforeFile, original);
-    final desiredFile = File('${directory.path}/$transaction-desired.bin');
-    await _writeDurableFile(desiredFile, desired);
-    final changedMaps = <int>[];
-    for (var map = 0; map < mapCount; map++) {
-      final offset = map * mapBytes;
-      if (!_equal(
-        Uint8List.sublistView(original, offset, offset + mapBytes),
-        Uint8List.sublistView(desired, offset, offset + mapBytes),
-      )) {
-        changedMaps.add(map);
+  }) => AppLog.run(
+    'device.starthermal.calibration.writeVerified',
+    'writeVerified',
+    () async {
+      if (previewing || previewRecoveryRequired) {
+        throw StateError('请先停止预览或恢复热像');
       }
-    }
-    final recoveryFolder = await _prepareRecoveryBundle(
-      transaction: transaction,
-      operation: operation,
-      original: original,
-      desired: desired,
-      changedMaps: changedMaps,
-      metadata: recoveryMetadata,
-    );
-    await saveReport(transaction, {
-      'operation': operation,
-      'state': 'prepared',
-      'serial': serial,
-      'beforeSha256': sha256.convert(original).toString(),
-      'desiredSha256': sha256.convert(desired).toString(),
-      'recoveryPath': recoveryFolder.path,
-      'changedMaps': changedMaps,
-      ...recoveryMetadata,
-    });
-    _check();
-    writing = true;
-    writeUnverified = true;
-    try {
-      await _sendRegion(desired, original);
-      onProgress('回读完整 K 区核验', null);
-      final actual = await readRegion();
-      if (!_equal(actual, desired)) {
-        // Only a completed, same-session readback mismatch permits rollback.
-        // A timeout/disconnect/USER_EXIT never triggers blind repeated writes.
-        if (!_equal(await readPage(0x01e9, 14), identity!)) {
-          throw StateError('回读时身份变化，停止写入');
+      _check();
+      validateRegion(desired, mapCount);
+      if (writing || writeUnverified) throw StateError('存在未核验写入，请退出恢复并保留备份');
+      if (_equal(desired, baseline!)) throw StateError('没有可写入的变化（零系数不会被标记）');
+      onProgress('重新核对模组身份及完整 K 区', null);
+      await _validateCurrent();
+      final original = Uint8List.fromList(baseline!);
+      final transaction = '${DateTime.now().microsecondsSinceEpoch}';
+      final beforeFile = File('${directory.path}/$transaction-before.bin');
+      await _writeDurableFile(beforeFile, original);
+      final desiredFile = File('${directory.path}/$transaction-desired.bin');
+      await _writeDurableFile(desiredFile, desired);
+      final changedMaps = <int>[];
+      for (var map = 0; map < mapCount; map++) {
+        final offset = map * mapBytes;
+        if (!_equal(
+          Uint8List.sublistView(original, offset, offset + mapBytes),
+          Uint8List.sublistView(desired, offset, offset + mapBytes),
+        )) {
+          changedMaps.add(map);
         }
-        onProgress('回读不一致，正在恢复原 K 区', null);
-        await _sendRegion(original, actual);
-        if (!_equal(await readRegion(), original)) {
-          throw StateError('回滚无法核验，请保留备份并停止校准');
-        }
-        await _writeRecoveryManifest(recoveryFolder, 'rolled-back', {
-          'operation': operation,
-          'serial': serial,
-          'changedMaps': changedMaps,
-          'beforeSha256': sha256.convert(original).toString(),
-          'recoveryPath': recoveryFolder.path,
-        });
-        writeUnverified = false;
-        await saveReport(transaction, {
-          'operation': operation,
-          'state': 'rolledBack',
-          'serial': serial,
-        });
-        throw StateError('写入校验失败，已回滚并核验原 K 区');
       }
-      await _writeRecoveryManifest(recoveryFolder, 'verified', {
-        'operation': operation,
-        'serial': serial,
-        'changedMaps': changedMaps,
-        'verifiedSha256': sha256.convert(actual).toString(),
-        'recoveryPath': recoveryFolder.path,
-      });
-      writeUnverified = false;
-      baseline = Uint8List.fromList(desired);
+      final recoveryFolder = await _prepareRecoveryBundle(
+        transaction: transaction,
+        operation: operation,
+        original: original,
+        desired: desired,
+        changedMaps: changedMaps,
+        metadata: recoveryMetadata,
+      );
       await saveReport(transaction, {
         'operation': operation,
-        'state': 'verified',
+        'state': 'prepared',
         'serial': serial,
-        'sha256': sha256.convert(actual).toString(),
+        'beforeSha256': sha256.convert(original).toString(),
+        'desiredSha256': sha256.convert(desired).toString(),
+        'recoveryPath': recoveryFolder.path,
+        'changedMaps': changedMaps,
+        ...recoveryMetadata,
       });
-      onProgress('写入及完整回读校验通过；退出后刷新设备缓存', 1);
-    } catch (e) {
-      if (writeUnverified) {
-        try {
-          await _writeRecoveryManifest(recoveryFolder, 'unverified', {
+      _check();
+      writing = true;
+      writeUnverified = true;
+      try {
+        await _sendRegion(desired, original);
+        onProgress('回读完整 K 区核验', null);
+        final actual = await readRegion();
+        if (!_equal(actual, desired)) {
+          // Only a completed, same-session readback mismatch permits rollback.
+          // A timeout/disconnect/USER_EXIT never triggers blind repeated writes.
+          if (!_equal(await readPage(0x01e9, 14), identity!)) {
+            throw StateError('回读时身份变化，停止写入');
+          }
+          onProgress('回读不一致，正在恢复原 K 区', null);
+          await _sendRegion(original, actual);
+          if (!_equal(await readRegion(), original)) {
+            throw StateError('回滚无法核验，请保留备份并停止校准');
+          }
+          await _writeRecoveryManifest(recoveryFolder, 'rolled-back', {
             'operation': operation,
             'serial': serial,
             'changedMaps': changedMaps,
-            'error': '$e',
+            'beforeSha256': sha256.convert(original).toString(),
             'recoveryPath': recoveryFolder.path,
           });
-        } catch (_) {
-          // The durable prepared manifest and before-region remain recoverable.
+          writeUnverified = false;
+          await saveReport(transaction, {
+            'operation': operation,
+            'state': 'rolledBack',
+            'serial': serial,
+          });
+          throw StateError('写入校验失败，已回滚并核验原 K 区');
         }
-        await saveReport('$transaction-failure', {
-          'error': '$e',
-          'state': 'unverified',
+        await _writeRecoveryManifest(recoveryFolder, 'verified', {
+          'operation': operation,
           'serial': serial,
+          'changedMaps': changedMaps,
+          'verifiedSha256': sha256.convert(actual).toString(),
           'recoveryPath': recoveryFolder.path,
         });
-        throw StateError('写入结果未核验：$e。备份：$backupPath；未自动重发');
+        writeUnverified = false;
+        baseline = Uint8List.fromList(desired);
+        await saveReport(transaction, {
+          'operation': operation,
+          'state': 'verified',
+          'serial': serial,
+          'sha256': sha256.convert(actual).toString(),
+        });
+        onProgress('写入及完整回读校验通过；退出后刷新设备缓存', 1);
+      } catch (e) {
+        if (writeUnverified) {
+          try {
+            await _writeRecoveryManifest(recoveryFolder, 'unverified', {
+              'operation': operation,
+              'serial': serial,
+              'changedMaps': changedMaps,
+              'error': '$e',
+              'recoveryPath': recoveryFolder.path,
+            });
+          } catch (_) {
+            // The durable prepared manifest and before-region remain recoverable.
+          }
+          await saveReport('$transaction-failure', {
+            'error': '$e',
+            'state': 'unverified',
+            'serial': serial,
+            'recoveryPath': recoveryFolder.path,
+          });
+          throw StateError('写入结果未核验：$e。备份：$backupPath；未自动重发');
+        }
+        rethrow;
+      } finally {
+        writing = false;
       }
-      rethrow;
-    } finally {
-      writing = false;
-    }
-  }
+    },
+  );
 }
 
 bool _equal(List<int> a, List<int> b) {

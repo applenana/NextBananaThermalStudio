@@ -1,3 +1,4 @@
+import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
@@ -239,13 +240,22 @@ class AiRuntimeInstaller {
     bool busy = true,
     bool cancellable = false,
     bool error = false,
-  }) => state.value = AiInstallState(
-    message,
-    progress: progress,
-    busy: busy,
-    cancellable: cancellable,
-    error: error,
-  );
+  }) {
+    AppLog.status(
+      'host.ai.install',
+      busy ? 'busy' : 'idle',
+      message: message,
+      progress: progress,
+      error: error,
+    );
+    state.value = AiInstallState(
+      message,
+      progress: progress,
+      busy: busy,
+      cancellable: cancellable,
+      error: error,
+    );
+  }
 
   static Future<ProcessResult> _run(
     String executable,
@@ -378,7 +388,8 @@ $gpu = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Na
     _client?.close(force: true);
   }
 
-  Future<bool> install() async {
+  Future<bool>
+  install() => AppLog.run('host.ai.install.install', 'install', () async {
     final info = package;
     if (_installing || state.value.busy || info == null) return false;
     _installing = true;
@@ -534,7 +545,7 @@ $gpu = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Na
       await lock?.close();
       _installing = false;
     }
-  }
+  });
 
   Future<bool> _validPart(File file, AiRuntimePart part) async =>
       await file.exists() &&

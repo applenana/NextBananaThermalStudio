@@ -9,8 +9,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
     show DeviceOrientation, LogicalKeyboardKey, SystemChrome;
 import 'package:provider/provider.dart';
+import 'package:file_picker/file_picker.dart';
 
 import '../app_state.dart';
+import '../logging/app_log_service.dart';
 import '../fusion/fusion.dart';
 import '../main.dart'
     show
@@ -3402,6 +3404,33 @@ class _ConsoleCardState extends State<_ConsoleCard> {
   final _ctrl = TextEditingController();
   final _scroll = ScrollController();
 
+  Future<void> _exportLog() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final bytes = await AppLogService.instance.readAllBytes();
+      final date = DateTime.now();
+      String two(int value) => value.toString().padLeft(2, '0');
+      final name =
+          'BananaThermalStudio_${date.year}${two(date.month)}${two(date.day)}_${two(date.hour)}${two(date.minute)}${two(date.second)}.log';
+      final path = await FilePicker.platform.saveFile(
+        dialogTitle: '导出上位机总日志',
+        fileName: name,
+        type: FileType.custom,
+        allowedExtensions: const ['log'],
+        bytes: bytes,
+        lockParentWindow: Platform.isWindows,
+      );
+      if (path == null || path.isEmpty) {
+        AppLog.info('host.logging.export', '用户取消导出总日志');
+      } else {
+        AppLog.info('host.logging.export', '总日志已导出：$path');
+      }
+    } catch (error, stackTrace) {
+      AppLog.error('host.logging.export', error, stackTrace);
+      messenger.showSnackBar(SnackBar(content: Text('导出日志失败：$error')));
+    }
+  }
+
   @override
   void dispose() {
     _ctrl.dispose();
@@ -3459,6 +3488,12 @@ class _ConsoleCardState extends State<_ConsoleCard> {
                   icon: Icons.delete_sweep_rounded,
                   onTap: app.clearLogs,
                   tooltip: '清空',
+                ),
+                const SizedBox(width: 4),
+                _MiniIcon(
+                  icon: Icons.file_download_outlined,
+                  onTap: _exportLog,
+                  tooltip: '导出上位机总日志',
                 ),
                 if (widget.onCollapse != null) ...[
                   const SizedBox(width: 4),

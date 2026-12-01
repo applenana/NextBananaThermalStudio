@@ -11,6 +11,7 @@
 library;
 
 import 'dart:async';
+import '../logging/app_log_service.dart';
 
 import 'package:flutter/material.dart';
 
@@ -26,6 +27,12 @@ class BananaToast {
     Duration duration = const Duration(milliseconds: 1800),
     IconData? icon = Icons.check_rounded,
   }) {
+    AppLog.status(
+      'host.ui.feedback',
+      'toast',
+      message: message,
+      error: message.contains('失败') || message.contains('错误'),
+    );
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
     if (overlay == null) return;
 

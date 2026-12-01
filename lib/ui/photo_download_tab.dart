@@ -7,6 +7,7 @@
 /// - 解析逻辑见 [PhotoDecoder] (v1-simple / v1-full / v2/v3-HTPH / JPEG).
 library;
 
+import '../logging/app_log_service.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -268,103 +269,104 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
     _refresh();
   }
 
-  Future<void> _refresh() async {
-    if (_busy) return;
-    final app = context.read<AppState>();
-    if (app.status != ConnectionStatus.connected) {
-      _toast('请先连接串口');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _statusText = '正在获取列表 ...';
-      // 刷新即销毁单次会话缓存 (列表缩略图 + 已下载 raw/decoded), 但保留
-      // 位于磁盘 + sha256 指纹的「持久缓存」, 让命中热成像头数据时依旧秒拉.
-      _clearSession();
-    });
-    // 进入图库后, 心跳 stream 字节还会陆续到达 ~1s 才停, 此时 check 响应可能
-    // 被污染 (FormatException) 或被 stream 帧填满缓冲 (TimeoutException).
-    // 策略: 最多重试 _maxRefreshAttempts 次, 每次失败等 1s 让残余字节排空再发.
-    const maxAttempts = 8;
-    const retryWait = Duration(seconds: 1);
-    Object? lastErr;
-    try {
-      if (app.starthermal != null) {
-        final cb = app.starthermal!;
-        await cb.whenIdle();
-        await cb.refreshList();
-        if (!mounted || !identical(cb, app.starthermal)) return;
-        setState(() {
-          _list = [
-            for (var i = 0; i < cb.photoIds.length; i++)
-              PhotoMeta(
-                index: i,
-                filename: cb.photoIds[i],
-                size: 21600,
-                mode: 'thermal',
-                dataFormat: 'StarThermal-Y16',
-              ),
-          ];
-          _selected = null;
-          _raw = null;
-          _decoded = null;
-          _statusText = '共 ${_list.length} 张 · 点击下载，已查看照片缓存秒开';
-        });
-        return;
-      }
-      for (int attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (!mounted) return;
-        // 用户已经切走图库 tab: 立即放弃, 让 HomeShell 的"恢复推流"逻辑生效.
-        if (!appPhotoTabActive.value) {
-          lastErr = StateError('已切换 tab');
-          break;
-        }
+  Future<void> _refresh() =>
+      AppLog.run('host.gallery.device.refresh', '_refresh', () async {
+        if (_busy) return;
+        final app = context.read<AppState>();
         if (app.status != ConnectionStatus.connected) {
-          lastErr = StateError('已断开');
-          break;
-        }
-        // 每次 attempt 前先停推流: 覆盖 Android 自动重连成功后再次开流的情形,
-        // 同时给设备 ~200ms 排空残余字节, 减少 check 响应被污染的概率.
-        app.stopAllStreams();
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-        try {
-          final res = await app.fetchPhotoList();
-          if (!mounted) return;
-          setState(() {
-            _list = res;
-            _statusText = '共 ${res.length} 张';
-            if (_selected != null) {
-              _selected = res.firstWhere(
-                (e) => e.filename == _selected!.filename,
-                orElse: () => res.isNotEmpty ? res.first : _selected!,
-              );
-            }
-          });
+          _toast('请先连接串口');
           return;
-        } on TimeoutException catch (e) {
-          lastErr = e;
-        } on FormatException catch (e) {
-          lastErr = e;
+        }
+        setState(() {
+          _busy = true;
+          _statusText = '正在获取列表 ...';
+          // 刷新即销毁单次会话缓存 (列表缩略图 + 已下载 raw/decoded), 但保留
+          // 位于磁盘 + sha256 指纹的「持久缓存」, 让命中热成像头数据时依旧秒拉.
+          _clearSession();
+        });
+        // 进入图库后, 心跳 stream 字节还会陆续到达 ~1s 才停, 此时 check 响应可能
+        // 被污染 (FormatException) 或被 stream 帧填满缓冲 (TimeoutException).
+        // 策略: 最多重试 _maxRefreshAttempts 次, 每次失败等 1s 让残余字节排空再发.
+        const maxAttempts = 8;
+        const retryWait = Duration(seconds: 1);
+        Object? lastErr;
+        try {
+          if (app.starthermal != null) {
+            final cb = app.starthermal!;
+            await cb.whenIdle();
+            await cb.refreshList();
+            if (!mounted || !identical(cb, app.starthermal)) return;
+            setState(() {
+              _list = [
+                for (var i = 0; i < cb.photoIds.length; i++)
+                  PhotoMeta(
+                    index: i,
+                    filename: cb.photoIds[i],
+                    size: 21600,
+                    mode: 'thermal',
+                    dataFormat: 'StarThermal-Y16',
+                  ),
+              ];
+              _selected = null;
+              _raw = null;
+              _decoded = null;
+              _statusText = '共 ${_list.length} 张 · 点击下载，已查看照片缓存秒开';
+            });
+            return;
+          }
+          for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (!mounted) return;
+            // 用户已经切走图库 tab: 立即放弃, 让 HomeShell 的"恢复推流"逻辑生效.
+            if (!appPhotoTabActive.value) {
+              lastErr = StateError('已切换 tab');
+              break;
+            }
+            if (app.status != ConnectionStatus.connected) {
+              lastErr = StateError('已断开');
+              break;
+            }
+            // 每次 attempt 前先停推流: 覆盖 Android 自动重连成功后再次开流的情形,
+            // 同时给设备 ~200ms 排空残余字节, 减少 check 响应被污染的概率.
+            app.stopAllStreams();
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            try {
+              final res = await app.fetchPhotoList();
+              if (!mounted) return;
+              setState(() {
+                _list = res;
+                _statusText = '共 ${res.length} 张';
+                if (_selected != null) {
+                  _selected = res.firstWhere(
+                    (e) => e.filename == _selected!.filename,
+                    orElse: () => res.isNotEmpty ? res.first : _selected!,
+                  );
+                }
+              });
+              return;
+            } on TimeoutException catch (e) {
+              lastErr = e;
+            } on FormatException catch (e) {
+              lastErr = e;
+            } catch (e) {
+              lastErr = e;
+              rethrow;
+            }
+            if (mounted) {
+              setState(() {
+                _statusText = '等待设备响应 ... ($attempt/$maxAttempts)';
+              });
+            }
+            await Future<void>.delayed(retryWait);
+          }
+          if (!mounted) return;
+          setState(() => _statusText = '失败: $lastErr');
         } catch (e) {
-          lastErr = e;
-          rethrow;
+          if (!mounted) return;
+          setState(() => _statusText = '失败: $e');
+        } finally {
+          if (mounted) setState(() => _busy = false);
         }
-        if (mounted) {
-          setState(() {
-            _statusText = '等待设备响应 ... ($attempt/$maxAttempts)';
-          });
-        }
-        await Future<void>.delayed(retryWait);
-      }
-      if (!mounted) return;
-      setState(() => _statusText = '失败: $lastErr');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _statusText = '失败: $e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+      });
 
   Future<void> _downloadAllStarThermal() async {
     if (_busy) return;
@@ -380,142 +382,153 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
     }
   }
 
-  Future<void> _showDownloaded() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      final photos = await listSavedPhotos();
-      if (!mounted) return;
-      setState(() {
-        _clearSession();
-        _selected = null;
-        _raw = null;
-        _decoded = null;
-        _list = [
-          for (var i = 0; i < photos.length; i++)
-            PhotoMeta(
-              index: i,
-              filename: '${photos[i].serial}_${photos[i].id}_$i',
-              size: 21600,
-              mode: 'thermal',
-              dataFormat: 'StarThermal-Y16',
-              localPath: photos[i].path,
-            ),
-        ];
-        _statusText = '已下载 ${photos.length} 张 · 使用各自保存的参数，支持离线查看';
-      });
-    } catch (e) {
-      if (mounted) setState(() => _statusText = '$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _showDownloaded() => AppLog.run(
+    'host.gallery.device.showDownloaded',
+    '_showDownloaded',
+    () async {
+      if (_busy) return;
+      setState(() => _busy = true);
+      try {
+        final photos = await listSavedPhotos();
+        if (!mounted) return;
+        setState(() {
+          _clearSession();
+          _selected = null;
+          _raw = null;
+          _decoded = null;
+          _list = [
+            for (var i = 0; i < photos.length; i++)
+              PhotoMeta(
+                index: i,
+                filename: '${photos[i].serial}_${photos[i].id}_$i',
+                size: 21600,
+                mode: 'thermal',
+                dataFormat: 'StarThermal-Y16',
+                localPath: photos[i].path,
+              ),
+          ];
+          _statusText = '已下载 ${photos.length} 张 · 使用各自保存的参数，支持离线查看';
+        });
+      } catch (e) {
+        if (mounted) setState(() => _statusText = '$e');
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+    },
+  );
 
-  Future<void> _deleteStarThermal() async {
-    final photo = _selected;
-    final device = context.read<AppState>().starthermal;
-    if (photo == null || photo.localPath != null || device == null || _busy) {
-      return;
-    }
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('删除设备照片 ${photo.filename}？'),
-        content: const Text('设备文件删除后无法撤销，已下载的本地副本保留。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true || !mounted) return;
-    setState(() => _busy = true);
-    try {
-      await device.whenIdle();
-      await device.deletePhotos([photo.filename]);
-      if (!mounted) return;
-      setState(() {
-        _list = _list.where((p) => p.filename != photo.filename).toList();
-        _session.remove(photo.filename)?.thumb?.dispose();
-        _selected = null;
-        _raw = null;
-        _decoded = null;
-        _statusText = '已删除 ${photo.filename}';
-      });
-    } catch (e) {
-      if (mounted) setState(() => _statusText = '删除失败: $e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  Future<void> _deleteStarThermal() => AppLog.run(
+    'host.gallery.device.deleteStarThermal',
+    '_deleteStarThermal',
+    () async {
+      final photo = _selected;
+      final device = context.read<AppState>().starthermal;
+      if (photo == null || photo.localPath != null || device == null || _busy) {
+        return;
+      }
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('删除设备照片 ${photo.filename}？'),
+          content: const Text('设备文件删除后无法撤销，已下载的本地副本保留。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('删除'),
+            ),
+          ],
+        ),
+      );
+      if (confirm != true || !mounted) return;
+      setState(() => _busy = true);
+      try {
+        await device.whenIdle();
+        await device.deletePhotos([photo.filename]);
+        if (!mounted) return;
+        setState(() {
+          _list = _list.where((p) => p.filename != photo.filename).toList();
+          _session.remove(photo.filename)?.thumb?.dispose();
+          _selected = null;
+          _raw = null;
+          _decoded = null;
+          _statusText = '已删除 ${photo.filename}';
+        });
+      } catch (e) {
+        if (mounted) setState(() => _statusText = '删除失败: $e');
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+    },
+  );
 
   /// 排队入口: 任意时刻调用. 若当前已有 download 在跑, 把 _pendingDownload
   /// 替换为最新选择 (旧 pending 直接丢弃); 否则启动 dispatch loop.
-  Future<void> _download() async {
-    final sel = _selected;
-    if (sel == null) return;
-    // 单次会话缓存命中: 跳过设备 IO + 协议解析, 直接复用上次的 raw + decoded.
-    // 注意此处不读「持久缓存」(那条路径在 _doDownload 中由 fetchPhotoBytes 命中),
-    // 这里只关心同一次 tab state 内反复点同一张图的秒开体验.
-    final hit = _session[sel.filename];
-    if (hit != null && !_busy) {
-      if (!mounted) return;
-      setState(() {
-        _selected = sel;
-        _raw = hit.raw;
-        _decoded = hit.decoded;
-        _markers.clear();
-        _resetPhotoParams();
-        _applyDecodedPhotoParams(hit.decoded);
-        _statusText = '秒开 · 内存缓存 · ${sel.filename}';
-        _stage = '完成';
-        _progress = hit.raw.length;
-        _progressTotal = hit.raw.length;
-      });
-      return;
-    }
-    if (_busy) {
-      // 排队: 替换 pending. 旧 pending 不再处理.
-      if (!mounted) return;
-      setState(() {
-        _pendingDownload = sel;
-        _statusText = '排队中 · ${sel.filename}';
-      });
-      return;
-    }
-    if (!mounted) return;
-    setState(() => _busy = true);
-    final app = context.read<AppState>();
-    PhotoMeta? cur = sel;
-    try {
-      while (cur != null && mounted) {
-        // 进入处理前: 清掉指向自己的 pending (若有), 进入下一个时再读 _pendingDownload.
-        if (_pendingDownload?.filename == cur.filename) {
-          _pendingDownload = null;
+  Future<void> _download() =>
+      AppLog.run('host.gallery.device.download', '_download', () async {
+        final sel = _selected;
+        if (sel == null) return;
+        // 单次会话缓存命中: 跳过设备 IO + 协议解析, 直接复用上次的 raw + decoded.
+        // 注意此处不读「持久缓存」(那条路径在 _doDownload 中由 fetchPhotoBytes 命中),
+        // 这里只关心同一次 tab state 内反复点同一张图的秒开体验.
+        final hit = _session[sel.filename];
+        if (hit != null && !_busy) {
+          if (!mounted) return;
+          setState(() {
+            _selected = sel;
+            _raw = hit.raw;
+            _decoded = hit.decoded;
+            _markers.clear();
+            _resetPhotoParams();
+            _applyDecodedPhotoParams(hit.decoded);
+            _statusText = '秒开 · 内存缓存 · ${sel.filename}';
+            _stage = '完成';
+            _progress = hit.raw.length;
+            _progressTotal = hit.raw.length;
+          });
+          return;
         }
-        await _doDownload(cur);
-        if (!mounted) break;
-        // 等设备发完 END FILE DATA, 释放 _photoMode, 否则下一次 download 抛 "图库忙".
+        if (_busy) {
+          // 排队: 替换 pending. 旧 pending 不再处理.
+          if (!mounted) return;
+          setState(() {
+            _pendingDownload = sel;
+            _statusText = '排队中 · ${sel.filename}';
+          });
+          return;
+        }
+        if (!mounted) return;
+        setState(() => _busy = true);
+        final app = context.read<AppState>();
+        PhotoMeta? cur = sel;
         try {
-          await app.waitForPhotoIdle();
-        } catch (_) {}
-        // 取下一个: 若 pending 仍在则继续, 否则结束 loop.
-        cur = _pendingDownload;
-        _pendingDownload = null;
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+          while (cur != null && mounted) {
+            // 进入处理前: 清掉指向自己的 pending (若有), 进入下一个时再读 _pendingDownload.
+            if (_pendingDownload?.filename == cur.filename) {
+              _pendingDownload = null;
+            }
+            await _doDownload(cur);
+            if (!mounted) break;
+            // 等设备发完 END FILE DATA, 释放 _photoMode, 否则下一次 download 抛 "图库忙".
+            try {
+              await app.waitForPhotoIdle();
+            } catch (_) {}
+            // 取下一个: 若 pending 仍在则继续, 否则结束 loop.
+            cur = _pendingDownload;
+            _pendingDownload = null;
+          }
+        } finally {
+          if (mounted) setState(() => _busy = false);
+        }
+      });
 
   /// 实际下载一张图. 不管理 _busy / 排队, 由 [_download] dispatch loop 负责.
-  Future<void> _doDownload(PhotoMeta sel) async {
+  Future<void> _doDownload(
+    PhotoMeta sel,
+  ) => AppLog.run('host.gallery.device.doDownload', '_doDownload', () async {
     final app = context.read<AppState>();
     if (!mounted) return;
     setState(() {
@@ -712,7 +725,7 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
         _statusText = '下载失败: $e';
       });
     }
-  }
+  });
 
   /// 划到一张新图时调用: 重置 _photoParams 为默认值 (不读任何实时面板状态).
   /// 解码完成后可再调 [_applyDecodedPhotoParams] 合入照片自带的热像视图.
@@ -1574,29 +1587,87 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
     return '$loStr ~ $hiStr';
   }
 
-  Future<void> _exportPng() async {
-    final exportAiScale = _ai.scale;
-    final exportAiModel = _ai.model;
-    final exportMarkers = List<TempMarker>.of(_markers);
-    final exportOverlay = _tempOverlayEnabled;
-    final dec = _decoded;
-    final sel = _selected;
-    if (dec == null || sel == null) return;
-    final allowVisible = context.read<AppState>().supportsVisibleLight;
-    final exportParams = allowVisible
-        ? _photoParams
-        : _photoParams.copyWith(fusion: const FusionParams());
-    setState(() => _statusText = '导出中 ...');
-    try {
-      // JPEG 直接落盘 .jpg
-      if (dec.format == PhotoFormat.jpegLike && dec.jpegBytes != null) {
+  Future<void> _exportPng() => AppLog.run(
+    'host.gallery.device.exportPng',
+    '_exportPng',
+    () async {
+      final exportAiScale = _ai.scale;
+      final exportAiModel = _ai.model;
+      final exportMarkers = List<TempMarker>.of(_markers);
+      final exportOverlay = _tempOverlayEnabled;
+      final dec = _decoded;
+      final sel = _selected;
+      if (dec == null || sel == null) return;
+      final allowVisible = context.read<AppState>().supportsVisibleLight;
+      final exportParams = allowVisible
+          ? _photoParams
+          : _photoParams.copyWith(fusion: const FusionParams());
+      setState(() => _statusText = '导出中 ...');
+      try {
+        // JPEG 直接落盘 .jpg
+        if (dec.format == PhotoFormat.jpegLike && dec.jpegBytes != null) {
+          final out = await _exportDir();
+          final f = File(
+            p.join(out.path, '${p.basenameWithoutExtension(sel.filename)}.jpg'),
+          );
+          await f.writeAsBytes(dec.jpegBytes!);
+          final albumOk = await _saveToGalleryIfAndroid(
+            bytes: dec.jpegBytes!,
+            name: p.basenameWithoutExtension(sel.filename),
+          );
+          if (!mounted) return;
+          setState(
+            () => _statusText = albumOk
+                ? '已导出: ${f.path} (并保存到相册)'
+                : '已导出: ${f.path}',
+          );
+          _toast(
+            albumOk
+                ? '已导出 ${p.basename(f.path)} (相册已保存)'
+                : '已导出 ${p.basename(f.path)}',
+          );
+          return;
+        }
+        // 热成像: 重新渲染 + 在画布上叠加 markers, 输出 PNG.
+        if (dec.thermal == null) {
+          if (!mounted) return;
+          setState(() => _statusText = '无可导出的渲染结果');
+          return;
+        }
+        final r = await _ai.export(
+          PhotoRenderInput(
+            temperatures: dec.thermal!,
+            width: dec.srcW,
+            height: dec.srcH,
+            params: exportParams,
+            visibleRgb: allowVisible ? dec.visibleRgb : null,
+            visibleW: allowVisible ? dec.visW : 0,
+            visibleH: allowVisible ? dec.visH : 0,
+            min: dec.tMin,
+            max: dec.tMax,
+          ),
+          scale: exportAiScale,
+          model: exportAiModel,
+        );
+        final pngBytes = await _renderToPng(
+          r,
+          exportMarkers,
+          overlayMin: exportOverlay ? r.tMin : null,
+          overlayMax: exportOverlay ? r.tMax : null,
+          overlayAvg: exportOverlay
+              ? (dec.thermal != null ? computeAvgC(dec.thermal!) : null)
+              : null,
+        );
         final out = await _exportDir();
         final f = File(
-          p.join(out.path, '${p.basenameWithoutExtension(sel.filename)}.jpg'),
+          p.join(
+            out.path,
+            '${p.basenameWithoutExtension(sel.filename)}${exportAiScale != 0 ? "_ai_${exportAiModel.id}_${exportAiScale}x" : ""}.png',
+          ),
         );
-        await f.writeAsBytes(dec.jpegBytes!);
+        await f.writeAsBytes(pngBytes);
         final albumOk = await _saveToGalleryIfAndroid(
-          bytes: dec.jpegBytes!,
+          bytes: pngBytes,
           name: p.basenameWithoutExtension(sel.filename),
         );
         if (!mounted) return;
@@ -1610,66 +1681,12 @@ class _PhotoDownloadTabState extends State<PhotoDownloadTab> {
               ? '已导出 ${p.basename(f.path)} (相册已保存)'
               : '已导出 ${p.basename(f.path)}',
         );
-        return;
-      }
-      // 热成像: 重新渲染 + 在画布上叠加 markers, 输出 PNG.
-      if (dec.thermal == null) {
+      } catch (e) {
         if (!mounted) return;
-        setState(() => _statusText = '无可导出的渲染结果');
-        return;
+        setState(() => _statusText = '导出失败: $e');
       }
-      final r = await _ai.export(
-        PhotoRenderInput(
-          temperatures: dec.thermal!,
-          width: dec.srcW,
-          height: dec.srcH,
-          params: exportParams,
-          visibleRgb: allowVisible ? dec.visibleRgb : null,
-          visibleW: allowVisible ? dec.visW : 0,
-          visibleH: allowVisible ? dec.visH : 0,
-          min: dec.tMin,
-          max: dec.tMax,
-        ),
-        scale: exportAiScale,
-        model: exportAiModel,
-      );
-      final pngBytes = await _renderToPng(
-        r,
-        exportMarkers,
-        overlayMin: exportOverlay ? r.tMin : null,
-        overlayMax: exportOverlay ? r.tMax : null,
-        overlayAvg: exportOverlay
-            ? (dec.thermal != null ? computeAvgC(dec.thermal!) : null)
-            : null,
-      );
-      final out = await _exportDir();
-      final f = File(
-        p.join(
-          out.path,
-          '${p.basenameWithoutExtension(sel.filename)}${exportAiScale != 0 ? "_ai_${exportAiModel.id}_${exportAiScale}x" : ""}.png',
-        ),
-      );
-      await f.writeAsBytes(pngBytes);
-      final albumOk = await _saveToGalleryIfAndroid(
-        bytes: pngBytes,
-        name: p.basenameWithoutExtension(sel.filename),
-      );
-      if (!mounted) return;
-      setState(
-        () => _statusText = albumOk
-            ? '已导出: ${f.path} (并保存到相册)'
-            : '已导出: ${f.path}',
-      );
-      _toast(
-        albumOk
-            ? '已导出 ${p.basename(f.path)} (相册已保存)'
-            : '已导出 ${p.basename(f.path)}',
-      );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _statusText = '导出失败: $e');
-    }
-  }
+    },
+  );
 
   /// Android: 把图片字节同时写入系统相册 (MediaStore Pictures/BananaThermal).
   /// 桌面端直接返回 false. 失败仅 toast 提示, 不抛.

@@ -5,8 +5,11 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io' show Platform;
+import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'app_state.dart';
+import 'logging/app_log_service.dart';
 import 'render/mobile_ai_backend.dart';
 import 'temperature/temperature_history_store.dart';
 import 'temperature/temperature_recorder.dart';
@@ -92,6 +95,10 @@ SharedPreferences? _prefs;
 
 /// 持久化下载路径. 传 null 清除 (恢复默认).
 Future<void> setPhotoDownloadDir(String? path) async {
+  AppLog.info(
+    'host.settings.gallery',
+    '图片下载目录${path == null || path.isEmpty ? '恢复默认' : '已更改'}',
+  );
   appPhotoDownloadDir.value = path;
   final prefs = _prefs ?? await SharedPreferences.getInstance();
   if (path == null || path.isEmpty) {
@@ -104,6 +111,7 @@ Future<void> setPhotoDownloadDir(String? path) async {
 /// 持久化实时温度记录频率。允许 100 ms ~ 60 s。
 Future<void> setTemperatureRecordInterval(int milliseconds) async {
   final safe = milliseconds.clamp(100, 60000);
+  AppLog.info('host.settings.temperature', '测温记录间隔设为 ${safe}ms');
   TemperatureRecorder.instance.setSampleInterval(Duration(milliseconds: safe));
   final prefs = _prefs ?? await SharedPreferences.getInstance();
   await prefs.setInt(_kTemperatureRecordIntervalMs, safe);
@@ -180,15 +188,32 @@ Future<void> _loadPersistedSettings() async {
   // 自动持久化监听
   appThemeMode.addListener(() {
     _prefs?.setInt(_kThemeMode, appThemeMode.value.index);
+    AppLog.info('host.settings.theme', '主题切换为 ${appThemeMode.value.name}');
   });
   appUiScale.addListener(() {
     _prefs?.setDouble(_kUiScale, appUiScale.value);
+    AppLog.status(
+      'host.settings.uiScale',
+      'scale',
+      message: '界面缩放 ${appUiScale.value.toStringAsFixed(2)}x',
+      progress: appUiScale.value / 2.5,
+    );
   });
   appWideBreakpoint.addListener(() {
     _prefs?.setDouble(_kWideBreakpoint, appWideBreakpoint.value);
+    AppLog.status(
+      'host.settings.layout',
+      'wideBreakpoint',
+      message: '宽屏布局断点 ${appWideBreakpoint.value.toStringAsFixed(0)}px',
+      progress: appWideBreakpoint.value / 3000,
+    );
   });
   appConsoleExpanded.addListener(() {
     _prefs?.setBool(_kConsoleExpanded, appConsoleExpanded.value);
+    AppLog.info(
+      'host.settings.console',
+      '串口控制台${appConsoleExpanded.value ? '展开' : '收起'}',
+    );
   });
   // appPhotoDownloadDir 通过 setPhotoDownloadDir 单独写入, 不在此挂 listener.
 }
@@ -241,12 +266,32 @@ void main() async {
     ], await rootBundle.loadString('assets/licenses/thermal_pft.txt'));
   });
   WidgetsFlutterBinding.ensureInitialized();
+  _installGlobalErrorLogging();
+  try {
+    await AppLogService.instance.initialize();
+  } catch (error, stackTrace) {
+    debugPrint('Application log initialization failed: $error');
+    debugPrintStack(stackTrace: stackTrace);
+  }
+  unawaited(
+    AppLogService.instance.write(
+      level: 'info',
+      category: 'host.lifecycle.startup',
+      message: '上位机启动',
+    ),
+  );
   // Independent startup I/O can overlap. The native splash keeps animating
   // until these finish and Flutter renders the actual home screen.
   await Future.wait([
-    _loadPersistedSettings(),
-    _initializeOptionalService(AppUpdateService.instance.initialize),
-    _initializeOptionalService(TemperatureHistoryStore.instance.initialize),
+    _initializeOptionalService('host.settings', _loadPersistedSettings),
+    _initializeOptionalService(
+      'host.update.application',
+      AppUpdateService.instance.initialize,
+    ),
+    _initializeOptionalService(
+      'host.storage.temperatureHistory',
+      TemperatureHistoryStore.instance.initialize,
+    ),
   ]);
   // Windows: 启动系统亮度轮询 (Flutter embedder 在部分 LTSC 上
   // 读不到 platformBrightness, 这里直接读注册表兑定).
@@ -273,13 +318,52 @@ void main() async {
 }
 
 Future<void> _initializeOptionalService(
+  String category,
   Future<void> Function() initialize,
 ) async {
   try {
     await initialize();
-  } catch (_) {
+    unawaited(
+      AppLogService.instance.write(
+        level: 'info',
+        category: category,
+        message: '初始化完成',
+      ),
+    );
+  } catch (error, stackTrace) {
     // Optional services expose their own errors without blocking the main UI.
+    unawaited(
+      AppLogService.instance.writeError(
+        category: category,
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    );
   }
+}
+
+void _installGlobalErrorLogging() {
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    unawaited(
+      AppLogService.instance.writeError(
+        category: 'host.exception.flutter',
+        error: details.exception,
+        stackTrace: details.stack,
+      ),
+    );
+  };
+  PlatformDispatcher.instance.onError = (error, stackTrace) {
+    unawaited(
+      AppLogService.instance.writeError(
+        category: 'host.exception.platform',
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    );
+    // Let Flutter keep its default error presentation and shutdown behavior.
+    return false;
+  };
 }
 
 class BananaThermalApp extends StatelessWidget {

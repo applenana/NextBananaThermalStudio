@@ -1,6 +1,7 @@
 /// 温度记录导出：CSV / JSON 数据编码与跨平台文件保存。
 library;
 
+import '../logging/app_log_service.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -108,7 +109,7 @@ class TemperatureExportService {
     required String fileName,
     required String extension,
     String? initialDirectory,
-  }) async {
+  }) => AppLog.run('host.temperature.export.saveBytes', 'saveBytes', () async {
     final mobile = Platform.isAndroid || Platform.isIOS;
     final path = await FilePicker.platform.saveFile(
       dialogTitle: '导出温度数据',
@@ -122,14 +123,14 @@ class TemperatureExportService {
     if (path == null || path.isEmpty) return null;
     if (!mobile) await File(path).writeAsBytes(bytes, flush: true);
     return path;
-  }
+  });
 
   /// Android/iOS 图片直接进入系统相册；桌面端使用普通保存对话框。
   static Future<String?> savePng({
     required Uint8List bytes,
     required String fileName,
     String? initialDirectory,
-  }) async {
+  }) => AppLog.run('host.temperature.export.savePng', 'savePng', () async {
     if (Platform.isAndroid || Platform.isIOS) {
       var hasAccess = await Gal.hasAccess();
       if (!hasAccess) hasAccess = await Gal.requestAccess();
@@ -146,5 +147,5 @@ class TemperatureExportService {
       extension: 'png',
       initialDirectory: initialDirectory,
     );
-  }
+  });
 }
