@@ -54,6 +54,9 @@ const List<int> appMaxDeviceBaudOptions = starThermalMaxAutoBaudOptions;
 final ValueNotifier<int> appMaxDeviceBaud = ValueNotifier<int>(
   _defaultMaxDeviceBaud,
 );
+final ValueNotifier<bool> appBaudTolerance = ValueNotifier<bool>(
+  defaultStarThermalBaudTolerance,
+);
 
 /// 全局主题模式. 在 Header 的切换按钮里直接读写.
 final ValueNotifier<ThemeMode> appThemeMode = ValueNotifier<ThemeMode>(
@@ -128,6 +131,15 @@ Future<void> setMaxDeviceBaud(int baud) async {
   await prefs.setInt(_kMaxDeviceBaud, baud);
 }
 
+Future<void> setBaudTolerance(bool enabled) async {
+  final prefs = _prefs ?? await SharedPreferences.getInstance();
+  if (!await prefs.setBool(starThermalBaudTolerancePreferenceKey, enabled)) {
+    throw StateError('无法保存波特率容忍模式');
+  }
+  appBaudTolerance.value = enabled;
+  AppLog.info('host.settings.serial', '波特率容忍模式${enabled ? '开启' : '关闭'}，下次连接生效');
+}
+
 /// 持久化实时温度记录频率。允许 100 ms ~ 60 s。
 Future<void> setTemperatureRecordInterval(int milliseconds) async {
   final safe = milliseconds.clamp(100, 60000);
@@ -183,6 +195,11 @@ Future<void> _loadPersistedSettings() async {
       appMaxDeviceBaudOptions.contains(maxDeviceBaud)) {
     appMaxDeviceBaud.value = maxDeviceBaud;
   }
+
+  // 星象波特率容忍模式
+  appBaudTolerance.value =
+      prefs.getBool(starThermalBaudTolerancePreferenceKey) ??
+      defaultStarThermalBaudTolerance;
 
   // 下载路径
   final pd = prefs.getString(_kPhotoDownloadDir);
@@ -259,6 +276,7 @@ Future<void> resetAllSettings() async {
   await prefs.remove(_kWindowH);
   await prefs.remove(_kTemperatureRecordIntervalMs);
   await prefs.remove(_kMaxDeviceBaud);
+  await prefs.remove(starThermalBaudTolerancePreferenceKey);
   await AppFontController.instance.reset();
 
   appThemeMode.value = _defaultThemeMode;
@@ -266,6 +284,7 @@ Future<void> resetAllSettings() async {
   appWideBreakpoint.value = _defaultWideBreakpoint;
   appConsoleExpanded.value = _defaultConsoleExpanded;
   appMaxDeviceBaud.value = _defaultMaxDeviceBaud;
+  appBaudTolerance.value = defaultStarThermalBaudTolerance;
   appPhotoDownloadDir.value = null;
   TemperatureRecorder.instance.setSampleInterval(
     const Duration(milliseconds: _defaultTemperatureRecordIntervalMs),

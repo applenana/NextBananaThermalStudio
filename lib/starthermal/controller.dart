@@ -88,12 +88,14 @@ class StarThermalController extends ChangeNotifier {
     this.manualBaud,
     this.onBaudQualified,
     this.onManualBaudChanged,
+    bool tolerateBaud = defaultStarThermalBaudTolerance,
   }) {
     client = StarThermalClient(
       write: write,
       setHostBaud: setBaud,
       onStream: (b) => _worker?.feed(b),
       baud: baud,
+      tolerateBaud: tolerateBaud,
     );
   }
   String get serial => info['thermalModuleSerialNumber']?.toString() ?? '';
@@ -232,19 +234,39 @@ class StarThermalController extends ChangeNotifier {
   }
 
   Future<void> initialize() => _operation(() async {
+    final initialBaud = client.baud;
     if (manualBaud != null) {
       await client.changeBaud(manualBaud!);
     } else if (autoProbeBaud) {
       await _selectStableBaud();
     }
-    await _refresh();
-    await _start();
+    try {
+      await _refresh();
+      await _start();
+    } catch (error) {
+      if (!client.tolerateBaud ||
+          !client.baudConfirmed ||
+          client.closed ||
+          disposed ||
+          client.baud == initialBaud) {
+        rethrow;
+      }
+      AppLog.warning(
+        'device.starthermal.baud',
+        '容忍模式所选 ${client.baud} bps 无法完成初始化，尝试恢复 $initialBaud bps：$error',
+      );
+      await client.changeBaud(initialBaud, allowPartial: false);
+      if (manualBaud != null) await onManualBaudChanged?.call(initialBaud);
+      await _refresh();
+      await _start();
+    }
   });
 
   Future<void> _selectStableBaud() async {
     final candidates = starThermalAutoBaudCandidates(maxAutoBaud);
     var selected = 115200;
-    if (isCachedStarThermalBaudAllowed(cachedBaud, maxAutoBaud)) {
+    if (!client.tolerateBaud &&
+        isCachedStarThermalBaudAllowed(cachedBaud, maxAutoBaud)) {
       final cached = await client.qualifyBaud(cachedBaud!, samples: 1);
       if (cached.stable) {
         selected = cached.baud;
@@ -256,7 +278,7 @@ class StarThermalController extends ChangeNotifier {
     for (final candidate in candidates) {
       final result = await client.qualifyBaud(candidate);
       await onBaudQualified?.call(result);
-      if (!result.stable) {
+      if (!result.accepted) {
         await client.changeBaud(selected);
         break;
       }

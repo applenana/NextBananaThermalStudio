@@ -5,7 +5,12 @@ import 'package:flutter/material.dart';
 
 import '../logging/app_log_service.dart';
 import '../main.dart'
-    show appMaxDeviceBaud, appMaxDeviceBaudOptions, setMaxDeviceBaud;
+    show
+        appMaxDeviceBaud,
+        appMaxDeviceBaudOptions,
+        setMaxDeviceBaud,
+        appBaudTolerance,
+        setBaudTolerance;
 
 class DeviceMaxBaudSettingsControl extends StatelessWidget {
   const DeviceMaxBaudSettingsControl({super.key});
@@ -54,6 +59,30 @@ class DeviceMaxBaudSettingsControl extends StatelessWidget {
             '仅限制星象设备的自动速率试探，并在下次连接时生效。手动连接速率仍由连接栏波特率选择器控制。',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ValueListenableBuilder<bool>(
+            valueListenable: appBaudTolerance,
+            builder: (context, enabled, _) => SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('波特率容忍模式'),
+              subtitle: const Text(
+                '允许根据设备应答片段尝试高速档，不要求连续完整应答。'
+                '可能增加丢帧或连接失败；热像和照片仍保留完整校验。下次连接生效。',
+              ),
+              value: enabled,
+              onChanged: (value) async {
+                try {
+                  await setBaudTolerance(value);
+                } catch (error) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('设置波特率容忍模式失败：$error')),
+                    );
+                  }
+                }
+              },
             ),
           ),
         ],

@@ -1,4 +1,7 @@
 const String starThermalMaxBaudPreferenceKey = 'starthermal.maxAutoBaud';
+const String starThermalBaudTolerancePreferenceKey =
+    'starthermal.baudTolerance';
+const bool defaultStarThermalBaudTolerance = false;
 const int defaultStarThermalMaxAutoBaud = 2000000;
 const List<int> starThermalSupportedBauds = [
   115200,

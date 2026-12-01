@@ -10,13 +10,17 @@ class Wire {
   int corruptQueries = 0, lostRollbacks = 0;
   bool silenceAtTarget = false, dropSetAck = false, unplugged = false;
   bool rejectSet = false, rejectHostOnce = false;
+  bool tolerateBaud = false, corruptSysInfo = false;
+  bool partialBaud = false;
+  String? rawBaudResponse;
   final commands = <(int, String)>[];
   final logs = <String>[];
-  late final client = StarThermalClient(
+  late final StarThermalClient client = StarThermalClient(
     baud: host,
     baudResponseTimeout: const Duration(milliseconds: 10),
     baudSettleTime: Duration.zero,
     onSerialLog: logs.add,
+    tolerateBaud: tolerateBaud,
     onStream: (_) {},
     setHostBaud: (value) async {
       if (value == 921600 && rejectHostOnce) {
@@ -44,6 +48,19 @@ class Wire {
         device = target;
       } else if (command == 'GetBaud') {
         if (device == 921600 && silenceAtTarget) return;
+        if (device == 921600 && rawBaudResponse != null) {
+          client.feed(Uint8List.fromList(rawBaudResponse!.codeUnits));
+          return;
+        }
+        if (device == 921600 && partialBaud) {
+          client.feed(
+            Uint8List.fromList(
+              '{"api":"GetBaud","ok":true,"jsonLength":200,"binaryLength":0,"crc32":"00000000"}\n{"baud":921600,"active":'
+                  .codeUnits,
+            ),
+          );
+          return;
+        }
         final corrupt = device == 921600 && corruptQueries > 0;
         if (corrupt) corruptQueries--;
         reply('GetBaud', {'baud': device}, corrupt: corrupt);
@@ -51,7 +68,7 @@ class Wire {
         reply('GetSysInfo', {
           'deviceModel': 'StarThermal',
           'protocolVersion': 2,
-        });
+        }, corrupt: corruptSysInfo);
       }
     },
   );

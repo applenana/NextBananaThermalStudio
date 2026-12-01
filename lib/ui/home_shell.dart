@@ -1222,7 +1222,7 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
             icon: Icons.restore_rounded,
             title: '恢复出厂设置',
             subtitle:
-                '一键重置所有设置 (主题 / 字体 / 缩放 / 断点 / 设备最高波特率 / 控制台 / 下载路径 / 软件与固件更新 / 窗口尺寸)',
+                '一键重置所有设置 (主题 / 字体 / 缩放 / 断点 / 设备最高波特率与容忍模式 / 控制台 / 下载路径 / 软件与固件更新 / 窗口尺寸)',
             child: const _ResetSettingsControl(),
           ),
           const SizedBox(height: 12),

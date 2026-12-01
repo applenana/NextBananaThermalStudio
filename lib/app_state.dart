@@ -571,16 +571,21 @@ class AppState extends ChangeNotifier {
           autoProbeBaud:
               manualBaud == null && (autoSelectBaud || initialBaud == 115200),
           maxAutoBaud: maxAutoBaud,
+          tolerateBaud:
+              preferences.getBool(starThermalBaudTolerancePreferenceKey) ??
+              defaultStarThermalBaudTolerance,
           cachedBaud: cachedBaud,
           manualBaud: manualBaud,
           onBaudQualified: (result) async {
-            final sampleSummary = result.samples == 0
+            final sampleSummary = result.tolerated
+                ? '容忍模式通过，未验证连续完整响应，不计入稳定缓存'
+                : result.samples == 0
                 ? '无法切换到该速率'
                 : '${result.samples - result.failures}/${result.samples} 次完整响应';
             _log(
               result.stable ? 'info' : 'warn',
               '波特率试探 ${result.baud}: $sampleSummary，'
-              '吞吐 ${result.bytesPerSecond.toStringAsFixed(0)} B/s',
+              '${result.tolerated ? '吞吐未测量' : '吞吐 ${result.bytesPerSecond.toStringAsFixed(0)} B/s'}',
             );
             if (result.stable && serial != null && serial.isNotEmpty) {
               await preferences.setInt(

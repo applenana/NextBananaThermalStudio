@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'protocol.dart';
 import 'baud_settings.dart';
+import 'baud_text_probe.dart';
 import '../serial/serial_trace.dart';
 
 class BaudRecoveryError implements Exception {
@@ -30,10 +31,13 @@ class BaudQualification {
     required this.samples,
     required this.failures,
     required this.bytesPerSecond,
+    this.tolerated = false,
   });
 
   final int baud, samples, failures;
   final bool stable;
+  final bool tolerated;
+  bool get accepted => stable || tolerated;
   final double bytesPerSecond;
 }
 
@@ -50,6 +54,9 @@ class StarThermalClient {
   int baud, retries = 0;
   bool baudConfirmed = true;
   bool _changingBaud = false;
+  final bool tolerateBaud;
+  bool _confirmationTolerated = false;
+  BaudTextProbe? _baudTextProbe;
   SerialTrace? _rxTrace;
   final Duration baudResponseTimeout;
   final Duration baudSettleTime;
@@ -63,6 +70,7 @@ class StarThermalClient {
     this.baudResponseTimeout = const Duration(milliseconds: 900),
     this.baudSettleTime = const Duration(milliseconds: 70),
     this.onSerialLog,
+    this.tolerateBaud = defaultStarThermalBaudTolerance,
   });
 
   void _trace(String message) {
@@ -78,6 +86,7 @@ class StarThermalClient {
     _lastByte = DateTime.now();
     _rxTrace?.add(bytes);
     if (closed || _draining) return;
+    _baudTextProbe?.add(bytes);
     if (streaming) {
       onStream(bytes);
       return;
@@ -234,7 +243,7 @@ class StarThermalClient {
         }
       });
 
-  Future<void> changeBaud(int target) => AppLog.run(
+  Future<void> changeBaud(int target, {bool? allowPartial}) => AppLog.run(
     'device.starthermal.protocol.changeBaud',
     'changeBaud',
     () async {
@@ -264,9 +273,14 @@ class StarThermalClient {
             _trace('SetBaud $target 应答异常，继续确认设备实际速率：$error');
           }
           await _selectHostBaud(target);
-          if (await _confirmBaud(target)) {
+          if (await _confirmBaud(
+            target,
+            allowPartial: allowPartial ?? tolerateBaud,
+          )) {
             baudConfirmed = true;
-            _trace('改速确认成功：$previous -> $target bps');
+            _trace(
+              '${_confirmationTolerated ? '容忍模式接受应答片段' : '改速完整校验通过'}：$previous -> $target bps',
+            );
             return;
           }
         } catch (error) {
@@ -301,18 +315,37 @@ class StarThermalClient {
     }
   }
 
-  Future<bool> _confirmBaud(int speed) async {
+  Future<bool> _confirmBaud(int speed, {bool allowPartial = false}) async {
+    _confirmationTolerated = false;
+    var partialMatch = false;
     for (var attempt = 1; attempt <= 2 && !closed; attempt++) {
       _parser.reset();
+      final probe = allowPartial ? BaudTextProbe(speed) : null;
+      _baudTextProbe = probe;
       try {
         final response = await once('\nGetBaud', timeout: baudResponseTimeout);
         if (response.object['baud'] == speed) return true;
         _trace('速率确认不一致：电脑=$speed，设备=${response.object['baud']}');
+        return false;
+      } on DeviceApiError catch (error) {
+        _trace('设备拒绝速率查询，不使用容忍判定：$error');
+        return false;
       } catch (error) {
         _trace('确认 $speed bps 第 $attempt/2 次失败：$error');
+        if (error is FormatException || error is TimeoutException) {
+          partialMatch = partialMatch || (probe?.matches ?? false);
+        }
+      } finally {
+        _baudTextProbe = null;
       }
       // Let a partial/late response finish before starting a fresh parser.
       await Future<void>.delayed(baudSettleTime);
+    }
+    if (allowPartial && partialMatch && !closed) {
+      _confirmationTolerated = true;
+      _parser.reset();
+      _trace('容忍判定通过：识别到 GetBaud 成功应答片段及 baud=$speed，未通过完整校验');
+      return true;
     }
     return false;
   }
@@ -356,6 +389,17 @@ class StarThermalClient {
         stable: false,
         samples: 0,
         failures: 1,
+        bytesPerSecond: 0,
+      );
+    }
+    if (tolerateBaud) {
+      _trace('容忍模式通过 $target bps：仅确认速率应答，不执行连续完整响应测试，不缓存为稳定档');
+      return BaudQualification(
+        baud: target,
+        stable: false,
+        tolerated: true,
+        samples: 0,
+        failures: 0,
         bytesPerSecond: 0,
       );
     }
