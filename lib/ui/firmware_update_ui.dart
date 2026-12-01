@@ -9,6 +9,7 @@ import '../app_state.dart';
 import '../firmware/android_uf2_flasher.dart';
 import '../firmware/firmware_update.dart';
 import '../firmware/firmware_update_service.dart';
+import '../serial/serial_service.dart';
 import '../update/app_update.dart' show AppVersion;
 import 'banana_toast.dart';
 
@@ -336,6 +337,15 @@ class _FirmwareUpdateSettingsControlState
                   onPressed:
                       _customFirmwareFlashSupported &&
                           !_service.snapshot.value.busy
+                      ? () => showStarThermalRescueOtaDialog(context, app)
+                      : null,
+                  icon: const Icon(Icons.emergency_rounded, size: 18),
+                  label: const Text('星像救援 OTA'),
+                ),
+                OutlinedButton.icon(
+                  onPressed:
+                      _customFirmwareFlashSupported &&
+                          !_service.snapshot.value.busy
                       ? () => showCustomFirmwareFlashDialog(context, app)
                       : null,
                   icon: const Icon(Icons.upload_file_rounded, size: 18),
@@ -367,6 +377,333 @@ class _FirmwareUpdateSettingsControlState
           ],
         );
       },
+    );
+  }
+}
+
+Future<void> showStarThermalRescueOtaDialog(
+  BuildContext context,
+  AppState app,
+) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _StarThermalRescueOtaDialog(app: app),
+  );
+}
+
+class _StarThermalRescueOtaDialog extends StatefulWidget {
+  const _StarThermalRescueOtaDialog({required this.app});
+
+  final AppState app;
+
+  @override
+  State<_StarThermalRescueOtaDialog> createState() =>
+      _StarThermalRescueOtaDialogState();
+}
+
+class _StarThermalRescueOtaDialogState
+    extends State<_StarThermalRescueOtaDialog> {
+  final _service = FirmwareUpdateService.instance;
+  FirmwareCatalog? _catalog;
+  List<SerialPortInfo> _ports = const [];
+  FirmwareRelease? _selectedRelease;
+  String? _selectedPort;
+  Object? _catalogError;
+  Object? _portError;
+  bool _loadingCatalog = true;
+  bool _loadingPorts = false;
+  bool _running = false;
+  bool _attempted = false;
+  bool _completed = false;
+  int _baud = 115200;
+
+  List<FirmwareRelease> get _releases =>
+      _catalog?.releases.where((release) => release.isStarThermal).toList() ??
+      const <FirmwareRelease>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _service.snapshot.addListener(_refresh);
+    unawaited(_loadCatalog());
+    unawaited(_refreshPorts());
+  }
+
+  @override
+  void dispose() {
+    _service.snapshot.removeListener(_refresh);
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadCatalog() async {
+    setState(() {
+      _loadingCatalog = true;
+      _catalogError = null;
+    });
+    try {
+      final catalog = await _service.loadCatalog(force: true);
+      if (!mounted) return;
+      setState(() {
+        _catalog = catalog;
+        final releases = _releases;
+        _selectedRelease = releases.isEmpty ? null : releases.first;
+      });
+    } catch (error) {
+      if (mounted) setState(() => _catalogError = error);
+    } finally {
+      if (mounted) setState(() => _loadingCatalog = false);
+    }
+  }
+
+  Future<void> _refreshPorts() async {
+    setState(() {
+      _loadingPorts = true;
+      _portError = null;
+    });
+    try {
+      final ports = await SerialService.listPortsAsync();
+      if (!mounted) return;
+      setState(() {
+        _ports = ports;
+        if (!_ports.any((port) => port.name == _selectedPort)) {
+          _selectedPort = ports.length == 1 ? ports.single.name : null;
+        }
+      });
+    } catch (error) {
+      if (mounted) setState(() => _portError = error);
+    } finally {
+      if (mounted) setState(() => _loadingPorts = false);
+    }
+  }
+
+  Future<void> _start() async {
+    final release = _selectedRelease;
+    final port = _selectedPort;
+    if (_running || release == null || port == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.emergency_rounded),
+        title: const Text('确认星像救援 OTA'),
+        content: Text(
+          '仅对星像 StarThermal 使用此流程。先按住 B1+B2 给设备上电，'
+          '看到 OTA 页面后松开；确认目标串口为 $port。\n\n'
+          '将安装已验证签名的 ${release.tagName}，重启后自动回连核对版本。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            icon: const Icon(Icons.memory_rounded),
+            label: const Text('开始等待设备'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _running = true;
+      _attempted = true;
+      _completed = false;
+    });
+    try {
+      await _service.flashStarThermalRescue(
+        app: widget.app,
+        port: port,
+        baud: _baud,
+        release: release,
+      );
+      _completed = true;
+      if (mounted) {
+        BananaToast.show(
+          context,
+          '星像救援 OTA 完成，已核对 ${release.tagName}',
+          icon: Icons.verified_rounded,
+        );
+      }
+    } catch (_) {
+      // The shared update snapshot contains the actionable error text.
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final update = _service.snapshot.value;
+    final busy = _running || update.busy;
+    final completed =
+        _completed && update.phase == FirmwareUpdatePhase.completed;
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      icon: const Icon(Icons.emergency_rounded),
+      title: const Text('星像串口救援 OTA'),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '适用于按住 B1+B2 开机进入 OTA 页面、尚未启动热像与 GetSysInfo 的设备。'
+                '只使用带官方签名的星像串口 OTA 固件。',
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _selectedPort,
+                      decoration: const InputDecoration(
+                        labelText: '救援串口',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: [
+                        for (final port in _ports)
+                          DropdownMenuItem(
+                            value: port.name,
+                            child: Text(
+                              '${port.name} · ${port.description.isEmpty ? '串口设备' : port.description}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: busy
+                          ? null
+                          : (value) => setState(() => _selectedPort = value),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: '刷新串口',
+                    onPressed: busy || _loadingPorts ? null : _refreshPorts,
+                    icon: _loadingPorts
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
+              if (_portError != null) ...[
+                const SizedBox(height: 8),
+                _WarningBox(text: '读取串口失败：$_portError'),
+              ] else if (_ports.isEmpty && !_loadingPorts) ...[
+                const SizedBox(height: 8),
+                const _WarningBox(text: '未发现串口设备；连接救援 USB 后刷新列表。'),
+              ],
+              const SizedBox(height: 12),
+              DropdownButtonFormField<int>(
+                initialValue: _baud,
+                decoration: const InputDecoration(
+                  labelText: '设备当前波特率',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [115200, 921600, 2000000]
+                    .map(
+                      (baud) => DropdownMenuItem(
+                        value: baud,
+                        child: Text('$baud bps'),
+                      ),
+                    )
+                    .toList(),
+                onChanged: busy
+                    ? null
+                    : (value) => setState(() => _baud = value ?? 115200),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _selectedRelease?.tagName,
+                decoration: const InputDecoration(
+                  labelText: '星像正式固件',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final release in _releases)
+                    DropdownMenuItem(
+                      value: release.tagName,
+                      child: Text(release.tagName),
+                    ),
+                ],
+                onChanged: busy
+                    ? null
+                    : (tag) => setState(() {
+                        _selectedRelease = _releases
+                            .cast<FirmwareRelease?>()
+                            .firstWhere(
+                              (release) => release?.tagName == tag,
+                              orElse: () => null,
+                            );
+                      }),
+              ),
+              if (_loadingCatalog) ...[
+                const SizedBox(height: 10),
+                const LinearProgressIndicator(),
+                const SizedBox(height: 6),
+                const Text('正在读取星像正式版本…'),
+              ],
+              if (_catalogError != null) ...[
+                const SizedBox(height: 8),
+                _WarningBox(text: '读取固件版本失败：$_catalogError'),
+              ] else if (!_loadingCatalog && _releases.isEmpty) ...[
+                const SizedBox(height: 8),
+                const _WarningBox(text: '当前版本列表中没有星像正式固件。'),
+              ],
+              if (busy) ...[
+                const SizedBox(height: 14),
+                if (update.progress != null)
+                  LinearProgressIndicator(value: update.progress)
+                else
+                  const LinearProgressIndicator(),
+                const SizedBox(height: 8),
+                Text(update.message ?? '正在处理救援 OTA…'),
+              ] else if (_attempted &&
+                  update.phase == FirmwareUpdatePhase.error &&
+                  update.message != null) ...[
+                const SizedBox(height: 10),
+                _WarningBox(text: update.message!),
+              ] else if (completed && update.message != null) ...[
+                const SizedBox(height: 10),
+                Text(update.message!, style: TextStyle(color: scheme.primary)),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: Text(completed ? '完成' : '关闭'),
+        ),
+        FilledButton.icon(
+          onPressed:
+              busy ||
+                  completed ||
+                  _loadingCatalog ||
+                  _selectedPort == null ||
+                  _selectedRelease == null
+              ? null
+              : _start,
+          icon: const Icon(Icons.upload_rounded),
+          label: Text(
+            _running
+                ? '等待/升级中'
+                : _attempted && update.phase == FirmwareUpdatePhase.error
+                ? '重试'
+                : '开始救援 OTA',
+          ),
+        ),
+      ],
     );
   }
 }

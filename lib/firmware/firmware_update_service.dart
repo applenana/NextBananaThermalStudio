@@ -998,6 +998,109 @@ class FirmwareUpdateService {
     }
   }
 
+  /// Flash the signed StarThermal serial-OTA image while the device is in its
+  /// button-at-boot rescue page, which does not expose GetSysInfo.
+  Future<void> flashStarThermalRescue({
+    required AppState app,
+    required String port,
+    required int baud,
+    required FirmwareRelease release,
+  }) async {
+    if (!release.isStarThermal || release.prerelease) {
+      throw StateError('救援 OTA 只允许使用星像正式固件');
+    }
+    if (port.trim().isEmpty ||
+        !const {115200, 921600, 2000000}.contains(baud)) {
+      throw ArgumentError('救援串口或波特率无效');
+    }
+    if (snapshot.value.busy) throw StateError('已有固件烧录任务正在进行');
+
+    _cancelDownload = false;
+    snapshot.value = FirmwareUpdateSnapshot(
+      phase: FirmwareUpdatePhase.downloading,
+      target: release,
+      message: '正在准备并验证星像救援固件…',
+    );
+    try {
+      final bundle = await _downloadStarThermalBundle(release);
+      final image = await bundle.file.readAsBytes();
+      if (sha256.convert(image).toString() != bundle.artifact.sha256) {
+        throw const FormatException('星像固件缓存校验失败');
+      }
+      validateStarThermalImage(image, release.tagName);
+
+      if (app.status == ConnectionStatus.connected) {
+        if (app.currentPort != port) {
+          throw StateError('请先断开其他设备，再使用救援 OTA');
+        }
+        await app.disconnect();
+      } else if (app.status != ConnectionStatus.disconnected) {
+        throw StateError('上位机正在连接或扫描设备，请等待结束后重试救援 OTA');
+      }
+
+      snapshot.value = FirmwareUpdateSnapshot(
+        phase: FirmwareUpdatePhase.waitingForBootloader,
+        target: release,
+        message: '正在等待设备报告救援 OTA 就绪状态（最多 60 秒）…',
+      );
+      final serial = SerialService();
+      StarThermalOta? ota;
+      try {
+        await serial.open(port, baud: baud);
+        ota = StarThermalOta(input: serial.bytesStream, write: serial.writeAll);
+        await ota.waitForRescueReady();
+        await ota.transfer(
+          image,
+          tag: release.tagName,
+          onProgress: (progress) {
+            snapshot.value = FirmwareUpdateSnapshot(
+              phase: FirmwareUpdatePhase.flashing,
+              progress: progress,
+              target: release,
+              message: '正在通过救援 OTA 更新星像，请保持供电与 USB 连接…',
+            );
+          },
+        );
+      } finally {
+        await ota?.dispose();
+        await serial.dispose();
+      }
+
+      snapshot.value = FirmwareUpdateSnapshot(
+        phase: FirmwareUpdatePhase.reconnecting,
+        target: release,
+        message: '固件已提交，正在等待设备重启并核对星像版本…',
+      );
+      await Future<void>.delayed(const Duration(seconds: 3));
+      // Reopen the exact port selected for rescue so another connected device
+      // cannot accidentally satisfy the post-flash version check.
+      final connected = await _reconnectPort(app, port, baud);
+      final updated = FirmwareDeviceIdentity.fromDeviceInfo(app.deviceInfo);
+      final version = AppVersion.tryParse(updated.currentVersion ?? '');
+      if (!connected ||
+          !updated.canFlash ||
+          !updated.isStarThermal ||
+          version == null ||
+          version.compareTo(release.version) != 0) {
+        throw StateError('救援 OTA 已提交，但未能确认设备已启动目标星像版本；请重新连接核对');
+      }
+      snapshot.value = FirmwareUpdateSnapshot(
+        phase: FirmwareUpdatePhase.completed,
+        progress: 1,
+        target: release,
+        message: '星像救援 OTA 完成，已回连并核对 ${release.tagName}',
+      );
+    } catch (error, stack) {
+      AppLog.error('host.update.firmware', error, stack);
+      snapshot.value = FirmwareUpdateSnapshot(
+        phase: FirmwareUpdatePhase.error,
+        target: release,
+        message: _friendlyError(error),
+      );
+      rethrow;
+    }
+  }
+
   Future<void> _flashStarThermal(
     AppState app,
     FirmwareDeviceIdentity identity,
@@ -1316,6 +1419,23 @@ class FirmwareUpdateService {
           if (app.deviceInfo != null) return true;
           await Future<void>.delayed(const Duration(milliseconds: 200));
         }
+      }
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+    return false;
+  }
+
+  Future<bool> _reconnectPort(AppState app, String port, int baud) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 35));
+    while (DateTime.now().isBefore(deadline)) {
+      await app.connect(port, baud: baud);
+      if (app.status == ConnectionStatus.connected &&
+          app.currentPort == port &&
+          app.deviceInfo != null) {
+        return true;
+      }
+      if (app.status != ConnectionStatus.disconnected) {
+        await app.disconnect();
       }
       await Future<void>.delayed(const Duration(seconds: 2));
     }

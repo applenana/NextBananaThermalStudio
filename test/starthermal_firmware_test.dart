@@ -288,11 +288,7 @@ void main() {
             ? 'STATUS 0 0/0 ERR=0 MODE=2'
             : null;
         if (reply != null) {
-          stream.add(
-            Uint8List.fromList(
-              ascii.encode('!$legacyStarThermalModel/1 $reply\n'),
-            ),
-          );
+          stream.add(Uint8List.fromList(ascii.encode('!CB360/1 $reply\n')));
         }
       },
     );
@@ -307,6 +303,42 @@ void main() {
       await stream.close();
     }
   });
+
+  test(
+    'rescue readiness consumes the announcement and checks MODE=3',
+    () async {
+      final stream = StreamController<Uint8List>(sync: true);
+      final commands = <String>[];
+      final ota = StarThermalOta(
+        input: stream.stream,
+        write: (bytes) async {
+          final command = ascii.decode(bytes).trim();
+          commands.add(command);
+          if (command == 'OTA STATUS' && commands.length == 2) {
+            stream.add(
+              Uint8List.fromList(
+                ascii.encode(
+                  '!CB360/1 MODE READY\n'
+                  '!CB360/1 STATUS 0 0/0 ERR=0 MODE=3\n',
+                ),
+              ),
+            );
+          }
+        },
+      );
+      try {
+        await ota.waitForRescueReady(
+          timeout: const Duration(seconds: 1),
+          responseTimeout: const Duration(milliseconds: 10),
+          pollInterval: Duration.zero,
+        );
+        expect(commands, ['OTA STATUS', 'OTA STATUS']);
+      } finally {
+        await ota.dispose();
+        await stream.close();
+      }
+    },
+  );
 
   test('wrong connected serial is rejected before OTA mutation', () async {
     final stream = StreamController<Uint8List>(sync: true);

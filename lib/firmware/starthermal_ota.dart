@@ -55,7 +55,11 @@ class StarThermalOta {
       }
       final line = utf8.decode(_line, allowMalformed: true).trim();
       _line.clear();
-      for (final prefix in ['!StarThermal/1 ', '!$legacyStarThermalModel/1 ']) {
+      for (final prefix in [
+        '!StarThermal/1 ',
+        '!$legacyStarThermalModel/1 ',
+        '!CB360/1 ',
+      ]) {
         if (!line.startsWith(prefix)) continue;
         if (_responses.length >= 128) _responses.removeFirst();
         _responses.add(line.substring(prefix.length));
@@ -106,6 +110,49 @@ class StarThermalOta {
       _line.clear();
       _responses.clear();
     }
+  }
+
+  /// Rescue firmware starts without the normal device identity API. Confirm
+  /// that its UART OTA endpoint is ready before sending any image bytes.
+  Future<void> waitForRescueReady({
+    Duration timeout = const Duration(seconds: 60),
+    Duration responseTimeout = const Duration(milliseconds: 1200),
+    Duration pollInterval = const Duration(milliseconds: 500),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      await _send('OTA STATUS');
+      final responseDeadline = DateTime.now().add(responseTimeout);
+      while (DateTime.now().isBefore(responseDeadline) &&
+          DateTime.now().isBefore(deadline)) {
+        final leftForResponse = responseDeadline.difference(DateTime.now());
+        final leftOverall = deadline.difference(DateTime.now());
+        final left = leftForResponse < leftOverall
+            ? leftForResponse
+            : leftOverall;
+        String response;
+        try {
+          response = await _response(left);
+        } on TimeoutException {
+          break;
+        }
+        // The rescue boot path may announce readiness before answering our
+        // status query. Keep reading so that a delayed STATUS response cannot
+        // be mistaken for the next OTA command's reply.
+        if (response == 'MODE READY') continue;
+        if (!response.startsWith('STATUS ')) {
+          throw StateError('设备未进入串口救援 OTA：$response');
+        }
+        final mode = RegExp(r'\bMODE=(\d+)(?:\s|$)').firstMatch(response);
+        final stage = mode == null ? null : int.tryParse(mode.group(1)!);
+        if (stage == 3 || stage == 7) return;
+        break;
+      }
+      final left = deadline.difference(DateTime.now());
+      if (left <= Duration.zero) break;
+      await Future<void>.delayed(left < pollInterval ? left : pollInterval);
+    }
+    throw TimeoutException('未检测到救援 OTA 就绪状态（MODE=3/7）', timeout);
   }
 
   Future<void> transfer(
