@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'starthermal/controller.dart';
 import 'starthermal/baud_settings.dart';
 import 'starthermal/protocol.dart';
+import 'starthermal/render_config.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:flutter/foundation.dart';
@@ -607,14 +608,7 @@ class AppState extends ChangeNotifier {
         thermalWidth = 120;
         thermalHeight = 90;
         _beforeStarThermalRenderParams = renderParams;
-        renderParams = renderParams.copyWith(
-          colormapName: 'plasma',
-          bilateralEnabled: false,
-          stripeSuppressionEnabled: true,
-          useCustomColors: false,
-          upsampleScale: 2,
-          thermalView: const ThermalViewParams(),
-        );
+        renderParams = starThermalProjectionParams(renderParams);
         kalmanScalarEnabled = false;
         controller.addListener(_onStarThermalChanged);
         _absorbDeviceInfo(identity);
@@ -681,8 +675,11 @@ class AppState extends ChangeNotifier {
         }
       } catch (_) {}
       cb.dispose();
-      // StarThermal defaults and adjustments must not leak into the next device.
-      renderParams = _beforeStarThermalRenderParams ?? renderParams;
+      // Restore device-specific processing, while keeping the shared palette
+      // the user selected for every live projection during this connection.
+      final selectedPalette=renderParams.colormapName;
+      renderParams=(_beforeStarThermalRenderParams ?? renderParams)
+          .copyWith(colormapName:selectedPalette);
       _beforeStarThermalRenderParams = null;
     }
     _stopThermalHeartbeat();
