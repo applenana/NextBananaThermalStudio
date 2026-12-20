@@ -1,5 +1,6 @@
 """Score cropped references and render same-range review sheets."""
 
+import argparse
 import csv
 import json
 from pathlib import Path
@@ -47,7 +48,7 @@ def scores(d, name):
     }
 
 
-def sheet(rows, filename):
+def sheet(rows, filename, root=ROOT):
     def cell(d, n, label):
         a = load(d, n)
         a = cv2.resize(a, (360, 270), interpolation=cv2.INTER_NEAREST)
@@ -59,16 +60,34 @@ def sheet(rows, filename):
         )
 
     cv2.imwrite(
-        str(ROOT / filename),
+        str(root / filename),
         np.vstack([np.hstack([cell(*c) for c in row]) for row in rows]),
     )
 
 
 def main():
-    index = (ROOT / "cases.txt").read_text().splitlines()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--real", action="store_true", help="Report compare_real.py results"
+    )
+    args = parser.parse_args()
+    root = Path("build/sr2") if args.real else ROOT
+
+    index = (root / "cases.txt").read_text(encoding="utf8").splitlines()
     catalog = {}
-    for group in ["native", "area", "blur", "chart", "small"]:
-        folders = [ROOT / d for d in index if d.startswith(group + "_")]
+    for group in [
+        "native",
+        "area",
+        "blur",
+        "chart",
+        "small",
+        "test",
+        "soft",
+        "noise",
+        "val",
+        "stress",
+    ]:
+        folders = [root / d for d in index if d.startswith(group + "_")]
         if not folders:
             continue
         names = sorted(
@@ -93,23 +112,39 @@ def main():
             rows.extend(
                 dict(sample=d.name, model=name, **v) for d, v in zip(folders, res)
             )
-        with (ROOT / (group + ".csv")).open("w", newline="") as f:
+        with (root / (group + ".csv")).open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=rows[0])
             w.writeheader()
             w.writerows(rows)
         if group == "native":
+            columns = (
+                ("input", "projected", "auto", "crisp")
+                if args.real
+                else ("input", "pft_tv_default", "pft_l1", "projected")
+            )
             sheet(
-                [
-                    [
-                        (d, n, d.name[-2:] + "  " + n)
-                        for n in ("input", "pft_tv_default", "pft_l1", "projected")
-                    ]
-                    for d in folders
-                ],
+                [[(d, n, d.name[-2:] + "  " + n) for n in columns] for d in folders],
                 "all.png",
+                root,
             )
         for d in folders:
-            if group == "native":
+            if args.real:
+                cells = [
+                    (
+                        "input",
+                        "Sensor / nearest" if group == "native" else "Input / nearest",
+                    ),
+                    ("pft_tv_default", "PFT TV + default filter")
+                    if group == "native"
+                    else ("pft_l1", "PFT L1"),
+                    ("projected", "Previous CNN + projection"),
+                    ("auto", "Adaptive SR"),
+                    ("crisp", "Adaptive SR + contrast"),
+                    ("texture", "Texture fine-tune")
+                    if group == "native"
+                    else ("ref", "Reference"),
+                ]
+            elif group == "native":
                 cells = [
                     ("input", "Sensor / nearest"),
                     ("cubic", "Bicubic"),
@@ -128,12 +163,14 @@ def main():
                     ("ref", "Reference"),
                 ]
             sheet(
-                [[(d, *v) for v in cells[i : i + 3]] for i in (0, 3)], d.name + ".png"
+                [[(d, *v) for v in cells[i : i + 3]] for i in (0, 3)],
+                d.name + ".png",
+                root,
             )
 
     template = Path(__file__).with_name("compare.html").read_text(encoding="utf8")
     payload = json.dumps(catalog).replace("<", r"\u003c")
-    (ROOT / "compare.html").write_text(
+    (root / "compare.html").write_text(
         template.replace("/*DATA*/{}", payload), encoding="utf8"
     )
 

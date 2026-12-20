@@ -58,7 +58,13 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("csv", type=Path)
     p.add_argument("png", type=Path)
-    p.add_argument(
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--mode",
+        choices=("auto", "clean", "crisp", "texture", "previous"),
+        default="auto",
+    )
+    modes.add_argument(
         "--denoise",
         action="store_true",
         help="Use the stronger noise suppression model",
@@ -70,10 +76,18 @@ def main():
     x = (t - t.min()) / max(float(np.ptp(t)), 1.0e-6)
     torch.backends.cudnn.allow_tf32 = False
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = Upscaler("local" if args.denoise else "detail", device)
-    y = model(x)
-    if not args.denoise:
-        y = project(x, y)
+    if args.denoise or args.mode == "previous":
+        model = Upscaler("local" if args.denoise else "detail", device)
+        y = model(x)
+        if not args.denoise:
+            y = project(x, y)
+    else:
+        from thermal_sr import AdaptiveSR
+
+        if args.mode == "texture":
+            y = AdaptiveSR(WEIGHTS, device, "texture")(x)
+        else:
+            y = AdaptiveSR(WEIGHTS, device)(x, args.mode)
     if not np.isfinite(y).all():
         raise ValueError("Invalid output")
     args.png.write_bytes(cv2.imencode(".png", np.uint8(np.rint(y * 255)))[1].tobytes())

@@ -1,6 +1,8 @@
 # 单帧热成像 3× 超分实测
 
-优先试用 **细节 CNN 加回投**（`projected`）。它在实拍小亮点和暗部噪声间的取舍较好，也适合低延迟显示。已有模型中优先试 PFT L1，尤其是输入干净、在意结构相似度的照片。高噪声时可试降噪 CNN（`local`），代价是低对比纹理容易被抹平。此目录是独立实验，应用的默认模型与测温、报警、录像均未改动。
+新版命令行工具默认使用 [真实红外图训练的自适应模型](REAL_SR.md)，查看板上细节可选 `--mode crisp`。下文保留首轮对照，旧版用 `--mode previous` 复现。
+
+首轮推荐 **细节 CNN 加回投**（`projected`）。它在实拍小亮点和暗部噪声间的取舍较好，也适合低延迟显示。已有模型中优先试 PFT L1，尤其是输入干净、在意结构相似度的照片。高噪声时可试降噪 CNN（`local`），代价是低对比纹理容易被抹平。此目录是独立实验，应用的默认模型与测温、报警、录像均未改动。
 
 ## 为什么看起来更糊
 
@@ -43,12 +45,12 @@ RTX 5080、Windows、Python 3.13、torch 2.11.0+cu128，单帧 FP32。末轮 120
 
 ## 复现
 
-从项目根目录运行。单图工具只需要带 NumPy、OpenCV、PyTorch 的 Python，支持 CPU 和 CUDA。两份自训权重随脚本提供。输入为带表头的 x,y,temperature_c 三列 CSV，输出单通道 8 位 PNG。可加 `--denoise`。图片和指标写在忽略目录，为保留结果请在清理 build 前备份。
+从项目根目录运行。单图工具只需要带 NumPy、OpenCV、PyTorch 的 Python，支持 CPU 和 CUDA。首轮两份自训权重随脚本提供。输入为带表头的 x,y,temperature_c 三列 CSV，输出单通道 8 位 PNG。可加 `--denoise`。图片和指标写在忽略目录，为保留结果请在清理 build 前备份。
 
 ```powershell
 # 本机现有 CUDA 环境，其他环境可使用自己的 torch 和 einops
 $env:PYTHONPATH="$PWD/build/thermal-cuda-site;$PWD/tools/photo_ai"
-python tools/sr_lab/upscale.py "<原始帧.temperature.csv>" result.png
+python tools/sr_lab/upscale.py "<原始帧.temperature.csv>" result.png --mode previous
 python -m unittest discover -s tools/sr_lab
 ```
 
