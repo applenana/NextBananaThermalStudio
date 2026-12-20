@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>热成像单帧超分对比</title>
+<style>
+body{background:#10141a;color:#ecf3fd;font:16px system-ui;margin:24px auto;width:min(94%,940px)}
+h1{font-size:24px;margin-bottom:8px}p{color:#b5c3d6;font-size:14px;line-height:1.6}
+header{display:flex;gap:10px;flex-wrap:wrap;margin-block:16px}
+label{flex:auto;color:#78dfd8;font-size:14px}
+select{display:block;width:100%;margin-top:6px;padding:8px;background:#212835;border:1px solid #47576a;border-radius:5px;color:white}
+figure{position:relative;aspect-ratio:4/3;margin:0;touch-action:none;cursor:ew-resize}
+img{position:absolute;width:100%;height:100%;image-rendering:pixelated}
+#leftImage{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+figure:after{content:"";position:absolute;background:#52ffe6;inset:0 auto 0 var(--split);width:2px}
+input{width:100%;accent-color:#52ffe6;margin:12px 0}
+</style>
+<h1>热成像单帧超分对比</h1>
+<p>拖动图像或滑块查看同一区域。灰度范围固定，原图按最近邻放大。所有结果仅供显示。</p>
+<header>
+<label>场景<select id="scene"></select></label>
+<label>左侧<select id="a"></select></label>
+<label>右侧<select id="b"></select></label>
+</header>
+<figure><img id="rightImage" alt="右侧结果"><img id="leftImage" alt="左侧结果"></figure>
+<input type="range" value="50" aria-label="对比分界">
+<p id="note"></p>
+<script>
+const data=/*DATA*/{};
+const [scene,a,b]=document.querySelectorAll('select');
+const frame=document.querySelector('figure'),slider=document.querySelector('input');
+const group={native:'实拍',area:'平均采样',blur:'模糊加噪',small:'实拍降采样',chart:'合成靶标'};
+const labels={input:'输入',ref:'参考真值',projected:'细节 CNN + 回投',local:'降噪 CNN',detail:'细节 CNN',mix:'两版 CNN 均值',cubic:'双三次',lanczos:'Lanczos 4',pft_l1:'PFT L1',pft_tv:'PFT TV',chas_author:'ChaSNet 2×',pbvs:'DRCT-L 8×',swinfu:'SwinFuSR 8×'};
+for(const d of Object.keys(data))scene.add(new Option(group[d.split('_')[0]]+' · '+d.slice(d.indexOf('_')+1),d));
+if(data.native_00000002)scene.value='native_00000002';
+function show(){
+  for (const [id,s] of [['leftImage',a],['rightImage',b]])
+    document.getElementById(id).src=encodeURIComponent(scene.value)+'/'+s.value+'.png';
+}
+function setup(){
+  const native=scene.value.startsWith('native_');
+  for (const s of [a,b]){
+    const prev=s.value;
+    s.replaceChildren();
+    for(const key of data[scene.value]){
+      const base=key.replace(/_(preset|default)$/,'');
+      const suffix=key.endsWith('_preset')?' · 预设滤波':key.endsWith('_default')?' · 默认滤波':'';
+      s.add(new Option((labels[base]||base)+suffix,key));
+    }
+    s.value=data[scene.value].includes(prev)?prev:s===b?'projected':native?'pft_tv_default':'pft_tv';
+  }
+  document.getElementById('note').textContent=native?'原始 120×90 温度帧没有 360×270 真值。未标滤波的模型直接使用归一化原始输入。':'可选参考真值检查线条、亮点与暗部纹理。2× 和 8× 模型已重采样至 3×。';
+  show();
+}
+function split(){frame.style.setProperty('--split',slider.value+'%')}
+scene.onchange=setup;a.onchange=b.onchange=show;slider.oninput=split;
+function drag(e){const r=frame.getBoundingClientRect();slider.value=100*(e.clientX-r.left)/r.width;split()}
+frame.onpointerdown=e=>{e.preventDefault();frame.setPointerCapture(e.pointerId);drag(e)};
+frame.onpointermove=e=>{if(frame.hasPointerCapture(e.pointerId))drag(e)};
+setup();split();
+</script></html>

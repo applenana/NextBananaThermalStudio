@@ -1,0 +1,142 @@
+"""Score cropped references and render same-range review sheets."""
+
+import csv
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+ROOT = Path("build/srlab")
+
+
+def load(d, name):
+    return np.load(d / (name + ".npy"))
+
+
+def ssim(a, b):
+    def smooth(x):
+        return cv2.GaussianBlur(x, (11, 11), 1.5)[5:-5, 5:-5]
+
+    x, y = smooth(a), smooth(b)
+    num = (2 * x * y + 0.01**2) * (2 * (smooth(a * b) - x * y) + 0.03**2)
+    den = (x * x + y * y + 0.01**2) * (
+        smooth(a * a) + smooth(b * b) - x * x - y * y + 0.03**2
+    )
+    return (num / den).mean()
+
+
+def grad(x):
+    return np.stack([cv2.Sobel(x, -1, i, 1 - i, scale=1 / 8) for i in range(2)])
+
+
+def scores(d, name):
+    out = load(d, name)
+    x = load(d, "input")
+    back = cv2.resize(out, x.shape[::-1], interpolation=cv2.INTER_AREA)
+    if (d / "ref.npy").exists():
+        a, b = [v[3:-3, 3:-3].astype("d") for v in (out, load(d, "ref"))]
+        return {
+            "psnr": -10 * np.log10(np.mean((a - b) ** 2)),
+            "ssim": ssim(a, b),
+            "gradient_rmse": 255 * np.sqrt(np.mean((grad(a) - grad(b)) ** 2)),
+        }
+    return {
+        "roundtrip_mae": 255 * np.abs(back - x).mean(),
+        "gradient_rms": 255 * np.sqrt(np.mean(grad(out) ** 2)),
+    }
+
+
+def sheet(rows, filename):
+    def cell(d, n, label):
+        a = load(d, n)
+        a = cv2.resize(a, (360, 270), interpolation=cv2.INTER_NEAREST)
+        b = cv2.copyMakeBorder(
+            np.uint8(np.rint(255 * a)), 30, 5, 4, 4, cv2.BORDER_CONSTANT, value=22
+        )
+        return cv2.putText(
+            b, label, (10, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, 240, 1, cv2.LINE_AA
+        )
+
+    cv2.imwrite(
+        str(ROOT / filename),
+        np.vstack([np.hstack([cell(*c) for c in row]) for row in rows]),
+    )
+
+
+def main():
+    index = (ROOT / "cases.txt").read_text().splitlines()
+    catalog = {}
+    for group in ["native", "area", "blur", "chart", "small"]:
+        folders = [ROOT / d for d in index if d.startswith(group + "_")]
+        if not folders:
+            continue
+        names = sorted(
+            set.intersection(*[{p.stem for p in d.glob("*.npy")} for d in folders])
+            - {"input", "ref", "chas"}
+        )
+        for d in folders:
+            catalog[d.name] = ["input"] + names + (["ref"] if group != "native" else [])
+            for n in catalog[d.name]:
+                a = load(d, n)
+                if not np.isfinite(a).all():
+                    raise ValueError((d, n))
+                if not cv2.imwrite(str(d / (n + ".png")), np.uint8(np.rint(a * 255))):
+                    raise OSError(d)
+        rows = []
+        print(group, len(folders))
+        for name in names:
+            res = [scores(d, name) for d in folders]
+            print(
+                name, {k: round(float(np.mean([v[k] for v in res])), 5) for k in res[0]}
+            )
+            rows.extend(
+                dict(sample=d.name, model=name, **v) for d, v in zip(folders, res)
+            )
+        with (ROOT / (group + ".csv")).open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=rows[0])
+            w.writeheader()
+            w.writerows(rows)
+        if group == "native":
+            sheet(
+                [
+                    [
+                        (d, n, d.name[-2:] + "  " + n)
+                        for n in ("input", "pft_tv_default", "pft_l1", "projected")
+                    ]
+                    for d in folders
+                ],
+                "all.png",
+            )
+        for d in folders:
+            if group == "native":
+                cells = [
+                    ("input", "Sensor / nearest"),
+                    ("cubic", "Bicubic"),
+                    ("pft_tv_default", "PFT TV + default filter"),
+                    ("pft_tv_preset", "PFT TV + preset filter"),
+                    ("pft_l1", "PFT L1 / raw"),
+                    ("projected", "Detail CNN + back-projection"),
+                ]
+            else:
+                cells = [
+                    ("input", "Input / nearest"),
+                    ("cubic", "Bicubic"),
+                    ("pft_tv", "PFT TV"),
+                    ("pft_l1", "PFT L1"),
+                    ("projected", "Detail CNN + back-projection"),
+                    ("ref", "Reference"),
+                ]
+            sheet(
+                [[(d, *v) for v in cells[i : i + 3]] for i in (0, 3)], d.name + ".png"
+            )
+
+    template = Path(__file__).with_name("compare.html").read_text(encoding="utf8")
+    payload = json.dumps(catalog).replace("<", r"\u003c")
+    (ROOT / "compare.html").write_text(
+        template.replace("/*DATA*/{}", payload), encoding="utf8"
+    )
+
+
+if __name__ == "__main__":
+    main()
