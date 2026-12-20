@@ -61,8 +61,17 @@ def main():
     modes = p.add_mutually_exclusive_group()
     modes.add_argument(
         "--mode",
-        choices=("auto", "clean", "crisp", "texture", "previous"),
-        default="auto",
+        choices=(
+            "deep",
+            "focus",
+            "motion",
+            "auto",
+            "clean",
+            "crisp",
+            "texture",
+            "previous",
+        ),
+        default="deep",
     )
     modes.add_argument(
         "--denoise",
@@ -76,7 +85,11 @@ def main():
     x = (t - t.min()) / max(float(np.ptp(t)), 1.0e-6)
     torch.backends.cudnn.allow_tf32 = False
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    if args.denoise or args.mode == "previous":
+    if not args.denoise and args.mode in ("deep", "focus", "motion"):
+        from deep_sr import DeepSR
+
+        y = DeepSR(WEIGHTS, device)(x, args.mode)
+    elif args.denoise or args.mode == "previous":
         model = Upscaler("local" if args.denoise else "detail", device)
         y = model(x)
         if not args.denoise:

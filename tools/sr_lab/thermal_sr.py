@@ -21,11 +21,11 @@ class Residual(nn.Module):
 
 
 class ThermalSR(nn.Module):
-    def __init__(self):
+    def __init__(self, depth=6):
         super().__init__()
         self.body = nn.Sequential(
             nn.Conv2d(4, 48, 3, padding=1),
-            *[Residual(48) for _ in range(6)],
+            *[Residual(48) for _ in range(depth)],
             nn.Conv2d(48, 48, 3, padding=1),
             nn.LeakyReLU(0.1),
             nn.Conv2d(48, 9, 3, padding=1),

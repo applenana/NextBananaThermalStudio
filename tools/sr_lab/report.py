@@ -67,11 +67,17 @@ def sheet(rows, filename, root=ROOT):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument(
+    methods = parser.add_mutually_exclusive_group()
+    methods.add_argument(
         "--real", action="store_true", help="Report compare_real.py results"
+    )
+    methods.add_argument(
+        "--deep", action="store_true", help="Report compare_deep.py results"
     )
     args = parser.parse_args()
     root = Path("build/sr2") if args.real else ROOT
+    if args.deep:
+        root = Path("build/sr3")
 
     index = (root / "cases.txt").read_text(encoding="utf8").splitlines()
     catalog = {}
@@ -86,6 +92,10 @@ def main():
         "noise",
         "val",
         "stress",
+        "fresh",
+        "random",
+        "motion",
+        "handheld",
     ]:
         folders = [root / d for d in index if d.startswith(group + "_")]
         if not folders:
@@ -122,13 +132,30 @@ def main():
                 if args.real
                 else ("input", "pft_tv_default", "pft_l1", "projected")
             )
+            if args.deep:
+                columns = ("input", "crisp", "deep", "focus")
             sheet(
                 [[(d, n, d.name[-2:] + "  " + n) for n in columns] for d in folders],
                 "all.png",
                 root,
             )
         for d in folders:
-            if args.real:
+            if args.deep:
+                cells = [
+                    ("input", "Input / nearest"),
+                    ("pft_tv_default", "PFT TV + default filter")
+                    if group == "native"
+                    else ("auto", "Previous adaptive"),
+                    ("crisp", "Previous contrast"),
+                    ("deep", "Deep / reconstruction"),
+                    ("motion", "Motion / deblur")
+                    if group in ("motion", "handheld")
+                    else ("focus", "Focus / display"),
+                    ("texture", "Previous texture")
+                    if group == "native"
+                    else ("ref", "Reference"),
+                ]
+            elif args.real:
                 cells = [
                     (
                         "input",

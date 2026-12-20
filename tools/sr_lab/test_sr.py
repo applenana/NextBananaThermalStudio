@@ -102,3 +102,64 @@ class TestAdaptiveSR(unittest.TestCase):
         out = self.model(low)
         self.assertLess(np.mean((out - ref) ** 2), np.mean((cubic(low) - ref) ** 2))
         self.assertLess(out[20:200, 15:45].std(), low[7:66, 5:15].std())
+
+
+class TestDeepSR(unittest.TestCase):
+    test_noisy_structure = TestAdaptiveSR.test_noisy_structure
+    test_invalid_input = TestAdaptiveSR.test_invalid_input
+
+    @classmethod
+    def setUpClass(cls):
+        from deep_sr import DeepSR
+
+        torch.set_num_threads(2)
+        cls.model = DeepSR(WEIGHTS)
+
+    def test_source_and_output(self):
+        x = np.random.default_rng(127).random((30, 40), dtype="f")[:, ::-1]
+        before = x.copy()
+        for mode in ("deep", "focus", "motion"):
+            out = self.model(x, mode)
+            self.assertEqual(out.shape, (90, 120))
+            self.assertTrue(np.isfinite(out).all())
+            self.assertGreaterEqual(out.min(), 0)
+            self.assertLessEqual(out.max(), 1)
+        np.testing.assert_array_equal(x, before)
+
+    def test_flat_and_clean_gate(self):
+        from deep_sr import strength
+
+        flat = np.full((30, 40), 0.61, "f")
+        for mode in ("deep", "focus", "motion"):
+            np.testing.assert_array_equal(
+                self.model(flat, mode), np.full((90, 120), 0.61, "f")
+            )
+        self.assertEqual(strength(0.5, 0, 0.18), 0)
+        self.assertEqual(strength(1, 0.02, 0.18), 1)
+        self.assertAlmostEqual(strength(1, 0.0065, 0.18), 0.5)
+
+    def test_line_retention(self):
+        import cv2
+        from bench import resize
+        from lines import line_scores, line_target
+
+        ref = line_target()
+        low = resize(cv2.GaussianBlur(ref, (0, 0), 1.2))
+        low += np.random.default_rng(1478).normal(0, 0.018, low.shape)
+        retention, gap, blank, rmse = line_scores(self.model(low, "focus"), ref)
+        self.assertGreater(retention, 72)
+        self.assertLess(retention, 120)
+        self.assertLess(max(gap, blank), 1)
+        self.assertLess(rmse, 2.9)
+
+    def test_motion(self):
+        import cv2
+        from bench import resize
+        from lines import line_target
+
+        ref = line_target()
+        x = resize(cv2.blur(ref, (1, 7)))
+        noise = np.random.default_rng(712).normal(0, 0.015, x.shape).astype("f")
+        x += cv2.GaussianBlur(noise, (3, 3), 0.6)
+        mse = np.mean((self.model(x, "motion") - ref) ** 2)
+        self.assertLess(mse, 0.8 * np.mean((self.model(x) - ref) ** 2))

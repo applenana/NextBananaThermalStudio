@@ -28,9 +28,10 @@ input{width:100%;accent-color:#52ffe6;margin:12px 0}
 const data=/*DATA*/{};
 const [scene,a,b]=document.querySelectorAll('select');
 const frame=document.querySelector('figure'),slider=document.querySelector('input');
-const group={val:'M3FD 留出 · 面积采样',stress:'M3FD 留出 · 随机退化',test:'LLVIP 复测 · 面积采样',soft:'LLVIP 复测 · 模糊加噪',noise:'LLVIP 复测 · 方向模糊加条纹',native:'实拍',area:'平均采样',blur:'模糊加噪',small:'实拍降采样',chart:'合成靶标'};
-const labels={texture:'新版 · 纹理微调',auto:'新版 · 自适应',clean:'新版 · 清晰源',crisp:'新版 · 细节增强',input:'输入',ref:'参考真值',projected:'上一版 · 细节 CNN + 回投',local:'降噪 CNN',detail:'细节 CNN',mix:'两版 CNN 均值',cubic:'双三次',lanczos:'Lanczos 4',pft_l1:'PFT L1',pft_tv:'PFT TV',chas_author:'ChaSNet 2×',pbvs:'DRCT-L 8×',swinfu:'SwinFuSR 8×'};
+const group={handheld:'新留出 · 任意角度拖影',fresh:'M3FD 新留出 · 面积采样',random:'M3FD 新留出 · 随机退化',motion:'M3FD 新留出 · 运动模糊',val:'M3FD 留出 · 面积采样',stress:'M3FD 留出 · 随机退化',test:'LLVIP 复测 · 面积采样',soft:'LLVIP 复测 · 模糊加噪',noise:'LLVIP 复测 · 方向模糊加条纹',native:'实拍',area:'平均采样',blur:'模糊加噪',small:'实拍降采样',chart:'合成靶标'};
+const labels={motion:'Motion · 运动去模糊',deep:'Deep · 保真重建',focus:'Focus · 细节显示',texture:'6 块模型 · 纹理微调',auto:'6 块模型 · 自适应',clean:'6 块模型 · 清晰源',crisp:'6 块模型 · 细节增强',input:'输入',ref:'参考真值',projected:'上一版 · 细节 CNN + 回投',local:'降噪 CNN',detail:'细节 CNN',mix:'两版 CNN 均值',cubic:'双三次',lanczos:'Lanczos 4',pft_l1:'PFT L1',pft_tv:'PFT TV',chas_author:'ChaSNet 2×',pbvs:'DRCT-L 8×',swinfu:'SwinFuSR 8×'};
 for(const d of Object.keys(data))scene.add(new Option(group[d.split('_')[0]]+' · '+d.slice(d.indexOf('_')+1),d));
+const deep=Object.values(data).some(names=>names.includes('deep'));
 const updated=Object.values(data).some(names=>names.includes('auto'));
 if(updated&&data.native_00000004)scene.value='native_00000004';
 else if(data.native_00000002)scene.value='native_00000002';
@@ -48,7 +49,7 @@ function setup(){
       const suffix=key.endsWith('_preset')?' · 预设滤波':key.endsWith('_default')?' · 默认滤波':'';
       s.add(new Option((labels[base]||base)+suffix,key));
     }
-    const defaultKey=updated?(s===b?(native?'crisp':'auto'):'projected'):(s===b?'projected':native?'pft_tv_default':'pft_tv');
+    const defaultKey=deep?(s===b?(native?'focus':'deep'):(native?'crisp':'auto')):updated?(s===b?(native?'crisp':'auto'):'projected'):(s===b?'projected':native?'pft_tv_default':'pft_tv');
     s.value=data[scene.value].includes(prev)?prev:defaultKey;
   }
   document.getElementById('note').textContent=native?'原始 120×90 温度帧没有 360×270 真值。未标滤波的模型直接使用归一化原始输入。':'可选参考真值检查线条、亮点与暗部纹理。所有输出按同一尺寸展示。';
@@ -61,7 +62,7 @@ frame.onpointerdown=e=>{e.preventDefault();frame.setPointerCapture(e.pointerId);
 frame.onpointermove=e=>{if(frame.hasPointerCapture(e.pointerId))drag(e)};
 if(updated){
   const hint=document.createElement('p');
-  hint.textContent='右侧默认展示实拍细节增强。它会提高局部对比，可能放大噪声。核对细节时请选择新版自适应并与参考真值比较。';
+  hint.textContent=deep?'实拍默认对比上一轮细节增强和 Focus。Focus 会提高局部对比度。选择 Deep 可查看保真重建，参考图可用时建议逐点核对。':'右侧默认展示实拍细节增强。它会提高局部对比，可能放大噪声。核对细节时请选择新版自适应并与参考真值比较。';
   document.querySelector('header').before(hint);
 }
 setup();split();
