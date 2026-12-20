@@ -62,6 +62,9 @@ def main():
     modes.add_argument(
         "--mode",
         choices=(
+            "resolve",
+            "fine",
+            "board",
             "deep",
             "focus",
             "motion",
@@ -71,7 +74,7 @@ def main():
             "texture",
             "previous",
         ),
-        default="deep",
+        default="resolve",
     )
     modes.add_argument(
         "--denoise",
@@ -85,7 +88,11 @@ def main():
     x = (t - t.min()) / max(float(np.ptp(t)), 1.0e-6)
     torch.backends.cudnn.allow_tf32 = False
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    if not args.denoise and args.mode in ("deep", "focus", "motion"):
+    if not args.denoise and args.mode in ("resolve", "fine", "board"):
+        from refined_sr import RefinedSR
+
+        y = RefinedSR(WEIGHTS, device)(x, args.mode)
+    elif not args.denoise and args.mode in ("deep", "focus", "motion"):
         from deep_sr import DeepSR
 
         y = DeepSR(WEIGHTS, device)(x, args.mode)

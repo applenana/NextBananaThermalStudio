@@ -43,6 +43,20 @@ class ThermalSR(nn.Module):
         return base + self.body(features) * 0.1
 
 
+def extended(base=None):
+    model = ThermalSR(12)
+    if base:
+        model.load_state_dict(torch.load(base, weights_only=True, map_location="cpu"))
+    for i, dilation in enumerate((2, 3, 2, 1)):
+        layer = Residual(48)
+        for conv in [layer.conv[0], layer.conv[-1]]:
+            conv.dilation = conv.padding = (dilation, dilation)
+        torch.nn.init.zeros_(layer.conv[-1].weight)
+        torch.nn.init.zeros_(layer.conv[-1].bias)
+        model.body.insert(6 + i, layer)
+    return model
+
+
 class Degradation(nn.Module):
     """Infer a single pair of conditioning values for each source frame."""
 

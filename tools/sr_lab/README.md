@@ -1,6 +1,6 @@
 # 单帧热成像 3× 超分实测
 
-命令行工具现在默认使用 [Deep 保真模型](DEEP_SR.md)。看电路板引脚、细线与亮点可选 `--mode focus`，有明显拖影时可试 `--mode motion`。[第二轮模型](REAL_SR.md)仍可用 `--mode auto` 和 `--mode crisp`，下文保留首轮对照。
+独立命令行工具默认使用 [Resolve 保真融合模型](REFINED_SR.md)。看电路板引脚可选 `--mode board`，近距离冷热小目标用 `--mode fine`。需要更快的推理或处理拖影时，仍可选[第三轮 Deep、Focus、Motion](DEEP_SR.md)。[第二轮模型](REAL_SR.md)可用 `--mode auto` 和 `--mode crisp`，下文保留首轮对照。
 
 首轮推荐 **细节 CNN 加回投**（`projected`）。它在实拍小亮点和暗部噪声间的取舍较好，也适合低延迟显示。已有模型中优先试 PFT L1，尤其是输入干净、在意结构相似度的照片。高噪声时可试降噪 CNN（`local`），代价是低对比纹理容易被抹平。此目录是独立实验，应用的默认模型与测温、报警、录像均未改动。
 

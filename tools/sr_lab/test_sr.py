@@ -163,3 +163,59 @@ class TestDeepSR(unittest.TestCase):
         x += cv2.GaussianBlur(noise, (3, 3), 0.6)
         mse = np.mean((self.model(x, "motion") - ref) ** 2)
         self.assertLess(mse, 0.8 * np.mean((self.model(x) - ref) ** 2))
+
+
+class TestRefinedSR(unittest.TestCase):
+    test_invalid_input = TestAdaptiveSR.test_invalid_input
+    test_noisy_structure = TestAdaptiveSR.test_noisy_structure
+
+    @classmethod
+    def setUpClass(cls):
+        from refined_sr import RefinedSR
+
+        torch.set_num_threads(2)
+        cls.model = RefinedSR()
+
+    def test_flat_and_small(self):
+        for mode in ["resolve", "fine", "board"]:
+            flat = np.full((8, 11), 0.39, "f")
+            np.testing.assert_array_equal(
+                self.model(flat, mode), np.full((24, 33), 0.39, "f")
+            )
+            x = np.random.default_rng(809).random((10, 13), dtype="f")[:, ::-1]
+            before = x.copy()
+            y = self.model(x, mode)
+            self.assertEqual(y.shape, (30, 39))
+            self.assertTrue(np.isfinite(y).all())
+            self.assertTrue(0 <= y.min() <= y.max() <= 1)
+            np.testing.assert_array_equal(x, before)
+
+    def test_fusion_bound(self):
+        x = torch.rand(1, 3, 27, 30)
+        y = self.model.mixer(x)
+        self.assertTrue((y <= x.amax(1, keepdim=True) + 1e-6).all())
+        self.assertTrue((y >= x.amin(1, keepdim=True) - 1e-6).all())
+
+    def test_target_control(self):
+        from targets4 import evaluate, target
+
+        ref, labels, coords = target(np.random.default_rng(95))
+        scores = evaluate(ref, labels, coords)
+        self.assertEqual(scores[:3], [0, 0, 0])
+        self.assertEqual(scores[4:], [100] * 5)
+        self.assertEqual(evaluate(np.full_like(ref, 0.5), labels, coords), [0] * 9)
+
+    def test_pair_separation(self):
+        import cv2
+        from bench import resize
+        from points import point_scores, points
+
+        rng = np.random.default_rng(5143)
+        res = []
+        for _ in range(3):
+            ref, coords = points(rng)
+            low = resize(cv2.GaussianBlur(ref, (0, 0), 1.2))
+            low += rng.normal(0, 0.008, low.shape)
+            res.append(point_scores(self.model(low, "fine"), coords))
+        self.assertLess(np.mean(res, 0)[0], 5)
+        self.assertGreater(np.mean(res, 0)[2], 35)

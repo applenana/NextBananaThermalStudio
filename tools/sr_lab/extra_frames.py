@@ -29,9 +29,9 @@ def listing(split):
     return sorted(items, key=lambda d: d["path"])
 
 
-def download(pair):
+def download(pair, root=OUT):
     subset, item = pair
-    path = OUT / subset / Path(item["path"]).name
+    path = root / subset / Path(item["path"]).name
     for i in range(4):
         try:
             data = (

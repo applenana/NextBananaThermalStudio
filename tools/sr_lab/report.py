@@ -74,10 +74,15 @@ def main():
     methods.add_argument(
         "--deep", action="store_true", help="Report compare_deep.py results"
     )
+    methods.add_argument(
+        "--refined", action="store_true", help="Report compare4.py results"
+    )
     args = parser.parse_args()
     root = Path("build/sr2") if args.real else ROOT
     if args.deep:
         root = Path("build/sr3")
+    if args.refined:
+        root = Path("build/sr4")
 
     index = (root / "cases.txt").read_text(encoding="utf8").splitlines()
     catalog = {}
@@ -96,6 +101,9 @@ def main():
         "random",
         "motion",
         "handheld",
+        "plain",
+        "noisy",
+        "embedded",
     ]:
         folders = [root / d for d in index if d.startswith(group + "_")]
         if not folders:
@@ -134,13 +142,31 @@ def main():
             )
             if args.deep:
                 columns = ("input", "crisp", "deep", "focus")
+            if args.refined:
+                columns = ("input", "focus", "resolve", "fine")
+                if "board" in names:
+                    columns = ("input", "focus", "fine", "board")
             sheet(
                 [[(d, n, d.name[-2:] + "  " + n) for n in columns] for d in folders],
                 "all.png",
                 root,
             )
         for d in folders:
-            if args.deep:
+            if args.refined:
+                cells = [
+                    ("input", "Input / nearest"),
+                    ("deep", "Deep / previous"),
+                    ("focus", "Focus / previous"),
+                    ("resolve", "Resolve"),
+                    ("fine", "Fine"),
+                    ("pft_tv_default", "PFT TV + default filter")
+                    if group == "native"
+                    else ("ref", "Reference"),
+                ]
+                if group == "native" and "board" in names:
+                    cells[1] = cells[-1]
+                    cells[-1] = ("board", "Board / contacts")
+            elif args.deep:
                 cells = [
                     ("input", "Input / nearest"),
                     ("pft_tv_default", "PFT TV + default filter")

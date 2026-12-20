@@ -55,7 +55,7 @@ def point_scores(image, targets):
     return [100 * valid[space == i].mean() for i in np.unique(space)]
 
 
-def sheet(models, frames, target):
+def sheet(models, frames, target, root=OUT):
     rows = []
     for name, model in [("Input", None), *models.items(), ("Reference", None)]:
         cells = []
@@ -79,12 +79,12 @@ def sheet(models, frames, target):
             image, name, (8, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.56, 240, 1, cv2.LINE_AA
         )
         rows.append(image)
-    OUT.mkdir(parents=True, exist_ok=True)
-    if not cv2.imwrite(str(OUT / target), np.vstack(rows)):
+    root.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(root / target), np.vstack(rows)):
         raise OSError(target)
 
 
-def run(models, repeat=24):
+def run(models, repeat=24, root=OUT):
     rng = np.random.default_rng(942)
     for amplitude in [0.008, 0.018]:
         noise = np.random.default_rng(677)
@@ -100,7 +100,7 @@ def run(models, repeat=24):
             a = resize(cv2.GaussianBlur(target, (0, 0), 1.2))
             a += rng.normal(0, amplitude, a.shape)
             pairs.append((a, coords))
-        sheet(models, [(frames[0], ref), (a, target)], f"targets_{amplitude}.png")
+        sheet(models, [(frames[0], ref), (a, target)], f"targets_{amplitude}.png", root)
         for name, model in models.items():
             rows = [line_scores(model(x), ref) for x in frames]
             stats = [point_scores(model(a), coords) for a, coords in pairs]
