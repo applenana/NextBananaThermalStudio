@@ -210,6 +210,9 @@ jobs:
       - name: Build APK (split per ABI, release)
         run: flutter build apk --release --target=lib/main.dart --split-per-abi ${{ steps.ver.outputs.args }}
 
+      - name: Verify mobile SR in the ARM64 APK
+        run: python3 tools/mobile_sr/check_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+
       - name: Check Android release branding
         run: python tools/check_public_branding.py --release build/app/outputs/flutter-apk
 
@@ -301,6 +304,11 @@ jobs:
 
       - name: Build universal APK (release)
         run: flutter build apk --release --target=lib/main.dart ${{ steps.ver.outputs.args }}
+
+      - name: Verify mobile SR and branding in the release APK
+        run: |
+          python3 tools/mobile_sr/check_apk.py build/app/outputs/flutter-apk/app-release.apk
+          python3 tools/check_public_branding.py --release build/app/outputs/flutter-apk
 
       - name: Rename APK
         id: pack
@@ -438,6 +446,7 @@ jobs:
             echo "- **Windows 安装版**: \`BananaThermal-windows-x64-setup.exe\` — 推荐，支持覆盖升级"
             echo "- **Windows 便携版**: \`BananaThermal-windows-x64.zip\` — 解压后运行 \`banana_thermal.exe\`"
             echo "- **Android**: \`BananaThermal-android.apk\` — universal apk, 三 ABI 通用"
+            echo "- **Android AI 超分** 支持 ARM64 手机上的 120×90 热像。照片和 GPU 实时预览使用内置 3× 精细模型，CPU 实时预览使用轻量模型。"
             echo "- **Windows AI 超分**: 新增 Calibrated 实时、精细和 Inspect 细节三种 3× 模式，支持 CUDA / CPU。旧版 PFT 用户也需在应用内点击‘安装 AI 运行包’下载新版。"
             if [ -n "$PREV" ]; then
               echo

@@ -22,6 +22,7 @@ import '../render/render_params.dart';
 import '../render/render_pipeline.dart';
 import '../render/realtime_render_cache.dart';
 import '../render/ai_super_resolution.dart';
+import '../render/mobile_ai_backend.dart';
 import '../render/photo_ai_model.dart';
 import '../render/photo_ai_runtime.dart';
 import 'ai_runtime_install_ui.dart';
@@ -2056,8 +2057,8 @@ class _RealtimeAiSwitchState extends State<_RealtimeAiSwitch> {
     if (Platform.isAndroid) {
       final details = [
         if (enhanced != null) '${enhanced.width}×${enhanced.height}',
-        if (timings != null)
-          timings.fallback == null ? timings.backendLabel : 'CPU（回退）',
+        if (timings?.device != null)
+          mobilePreviewLabel(timings!.device, fallback: timings.fallback != null),
         if (app.realtimeAi.outputFps != null)
           '${app.realtimeAi.outputFps!.toStringAsFixed(1)} FPS',
         if (app.realtimeAi.elapsedMs != null) '${app.realtimeAi.elapsedMs} ms',

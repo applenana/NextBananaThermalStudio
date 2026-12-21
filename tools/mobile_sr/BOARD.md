@@ -1,6 +1,8 @@
 # 星象电路板模型
 
-当前 Android ARM64 应用保留 `tiny3x` 设置标识。手机默认优先 GPU。GPU 实时预览与相册使用 `board3x.tflite`，CPU 实时预览自动切换到 `tiny3x.tflite`，CPU 相册仍用精细模型。网络只生成显示灰度，不改测温数据。输入 120×90，输出 360×270。GPU 失败会切换到 CPU。
+Android ARM64 正式版与预览版都使用 `board3x` 模型标识。默认优先 GPU，升级时保留用户已保存的处理器偏好。GPU 实时预览与相册使用 `board3x.tflite`，CPU 实时预览自动切换到新训练的 `tiny3x.tflite`，CPU 相册仍用精细模型。网络只生成显示灰度，不改测温数据。输入 120×90，输出 360×270。GPU 失败会切换到 CPU。
+
+GitHub Actions 在上传 ARM64 分包和发布通用包前运行 `python3 tools/mobile_sr/check_apk.py <APK路径>`，检查两个模型的 SHA-256、无压缩存储和 ARM64 推理库。更换模型时同步更新脚本中对应的已验证摘要。云端无需安装训练依赖。
 
 | 模式 | 推理 | 真机 P50 | P95 | 计时帧数 |
 |---|---|---:|---:|---:|

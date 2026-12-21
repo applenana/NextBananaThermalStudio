@@ -8,6 +8,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('mobile 3x uses board detail and reports the actual preview path', () {
+    expect(PhotoAiModel.mobile3x.id, 'board3x');
+    expect(mobilePreviewLabel('gpu', fallback: false), 'GPU 精细');
+    expect(mobilePreviewLabel('cpu', fallback: false), 'CPU 轻量');
+    expect(mobilePreviewLabel('cpu', fallback: true), 'CPU 轻量（回退）');
+    expect(mobilePreviewLabel(null, fallback: false), isEmpty);
+  });
+
   test('default to GPU and respect the stored processor', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
