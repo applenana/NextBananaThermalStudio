@@ -59,6 +59,62 @@ void main() {
   );
 
   test(
+    'read-only mobile output maps to the photo window without changing measurements',
+    () {
+      final data = Float32List(120 * 90)..fillRange(0, 120 * 90, 25);
+      data[1] = 5;
+      data[2] = 45;
+      final shot = photo(data);
+      final source = shot.renderModelInput();
+      final measured = shot.render(scale: 3);
+      final values = Float32List(360 * 270)..setAll(0, [0, .375, .5, .625, 1]);
+      final expected = Float32List(values.length)
+        ..setAll(0, [0, .25, .5, .75, 1]);
+      final result = applyAiDisplay(
+        measured,
+        values.asUnmodifiableView(),
+        shot.params,
+        sourceRange: (source.tMin, source.tMax),
+      );
+      expect(result.rgb, applyAiDisplay(measured, expected, shot.params).rgb);
+      expect(result.temperatureField, same(measured.temperatureField));
+      expect(result.normalizedField, same(measured.normalizedField));
+      expect(result.thermalColorScaleRgb, same(measured.thermalColorScaleRgb));
+      expect([result.tMin, result.tMax], [15, 35]);
+    },
+  );
+
+  test('automatic filtered window accepts a read-only 3x frame', () {
+    final data = Float32List(120 * 90)..fillRange(0, 120 * 90, 20);
+    data[6000] = 21;
+    final shot = PhotoRenderInput(
+      temperatures: data,
+      width: 120,
+      height: 90,
+      params: const RenderParams(bilateralEnabled: true),
+      aiModel: PhotoAiModel.mobile3x,
+    );
+    final source = shot.renderModelInput();
+    final measured = shot.render(scale: 3);
+    expect(measured.tMax, lessThan(source.tMax));
+    final peak = Float32List(360 * 270)..[54000] = 1;
+    final result = applyAiDisplay(
+      measured,
+      peak.asUnmodifiableView(),
+      shot.params,
+      sourceRange: (source.tMin, source.tMax),
+    );
+    // Bicubic interpolation can put the display minimum below the 20°C
+    // background. The 21°C peak must clip to the top of the narrower range.
+    final background = (20 - measured.tMin) / (measured.tMax - measured.tMin);
+    final expected = Float32List(peak.length)
+      ..fillRange(0, peak.length, background.clamp(0.0, 1.0))
+      ..[54000] = 1;
+    expect(result.rgb, applyAiDisplay(measured, expected, shot.params).rgb);
+    expect(result.temperatureField, same(measured.temperatureField));
+  });
+
+  test(
     'uniform mobile frame preserves the measured image without inference',
     () async {
       final shot = photo(Float32List(120 * 90)..fillRange(0, 120 * 90, 25));

@@ -14,6 +14,7 @@ RenderedFrame applyAiDisplay(
   RenderedFrame measured,
   Float32List enhanced,
   RenderParams params, {
+  (double, double)? sourceRange,
   Uint8List? visibleRgb,
   int visibleW = 0,
   int visibleH = 0,
@@ -22,8 +23,24 @@ RenderedFrame applyAiDisplay(
       enhanced.any((v) => !v.isFinite || v < 0 || v > 1)) {
     throw const FormatException('AI 超分输出无效');
   }
+  final (low, high) = sourceRange ?? (measured.tMin, measured.tMax);
+  var display = enhanced;
+  if (low != measured.tMin || high != measured.tMax) {
+    // MethodChannel may return a read-only Float32List. Only allocate when
+    // filtering, interpolation or manual clipping changed the display range.
+    display = Float32List(enhanced.length);
+    final span = measured.tMax - measured.tMin;
+    final divisor = span.abs() < 1e-6 ? 1.0 : span;
+    for (int i = 0; i < enhanced.length; i++) {
+      display[i] =
+          ((low - measured.tMin + enhanced[i] * (high - low)) / divisor).clamp(
+            0.0,
+            1.0,
+          );
+    }
+  }
   var rgb = colorize(
-    normalized: enhanced,
+    normalized: display,
     width: measured.width,
     height: measured.height,
     colormapName: params.colormapName,
@@ -128,7 +145,7 @@ class PhotoRenderInput {
   );
 
   // Both networks learn denoising from native samples. Filtering here erases
-  // small targets. The display range is applied later by _AiColorTask.
+  // small targets. The display range is applied later by applyAiDisplay.
   RenderedFrame renderModelInput() => renderPipeline(
     thermalFrame: temperatures,
     srcW: width,
@@ -218,20 +235,11 @@ class _AiColorTask {
     this.high,
   );
   RenderedFrame run() {
-    // Restore the display window only after SR, including manual clipping.
-    if (low != measured.tMin || high != measured.tMax) {
-      final span = measured.tMax - measured.tMin;
-      final divisor = span.abs() < 1e-6 ? 1.0 : span;
-      for (int i = 0; i < enhanced.length; i++) {
-        enhanced[i] =
-            ((low - measured.tMin + enhanced[i] * (high - low)) / divisor)
-                .clamp(0.0, 1.0);
-      }
-    }
     return applyAiDisplay(
       measured,
       enhanced,
       input.params,
+      sourceRange: (low, high),
       visibleRgb: input.visibleRgb,
       visibleW: input.visibleW,
       visibleH: input.visibleH,

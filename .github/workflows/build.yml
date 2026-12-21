@@ -51,11 +51,11 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^[0-9a-f]{64}$') { throw "AI runtime packaging failed" }
           "AI_RUNTIME_MANIFEST_SHA256=$digest" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Test AI runtime installer contracts
+      - name: Test AI runtime installer and desktop and mobile rendering
         run: |
           python -m unittest discover -s tools/photo_ai -p test_package_runtime.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub test/ai_runtime_install_test.dart test/ai_runtime_install_ui_test.dart test/ai_super_resolution_test.dart test/realtime_ai_session_test.dart
+          flutter test --no-pub test/ai_runtime_install_test.dart test/ai_runtime_install_ui_test.dart test/ai_super_resolution_test.dart test/realtime_ai_session_test.dart test/mobile_ai_test.dart
 
       - name: Check public branding
         run: python tools/check_public_branding.py
