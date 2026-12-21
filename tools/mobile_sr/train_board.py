@@ -106,7 +106,7 @@ def batch(bank, noise):
     return torch.where(clean, F.avg_pool2d(t, 3), x).clamp(0, 1), t, clean.float()
 
 
-def connectors(count):
+def connectors(count, routed=False):
     """Offset and damaged pad rows with thin traces, mixed polarities and thermal spread."""
     p = torch.rand(14, count, 1, 1, 1, device="cuda")
     (
@@ -134,23 +134,39 @@ def connectors(count):
     u = grid * a.cos() + grid[:, None] * a.sin() + phase * 16
     v = grid[:, None] * a.cos() - grid * a.sin() + offset * 25
     pitch = 4.2 + pitch * 10
+    if routed:
+        # Bend the local coordinate system before assigning a trace to a pin.
+        # This keeps the trace attached even across multiple pin pitches.
+        y = v + 9 + aspect * 9
+        u = u - (y - 25).clamp(0, 12) * (0.35 + 0.65 * route)
+        bg = bg[:1]
+        spread = spread[:1].expand_as(spread)
     idx = (u / pitch).round()
     rnd = torch.rand(count, 5, 65, device="cuda")
     r = rnd.gather(2, (idx + 32).long().clamp(0, 64).flatten(2).expand(-1, 5, -1)).view(
         count, 5, 144, 144
     )
     present, shift, length, bright, thick = r.chunk(5, dim=1)
-    x = u - idx * pitch + (shift - 0.5) * 1.8
-    y = v + aspect * 25 - 15
+    if routed:
+        x = u - idx * pitch + (shift - 0.5) * 0.65
+        pad = (x.abs() < 1.05 + 1.8 * w) & (y.abs() < 8 + 9 * cut)
+        wire = (x.abs() < 0.45 + 1.2 * thick) & (y > 4) & (y < 38)
+        holes = x.square() + (y - 38).square() < 3 + 4 * route
+    else:
+        x = u - idx * pitch + (shift - 0.5) * 1.8
+        y = v + aspect * 25 - 15
+        pad = (x.abs() < pitch * (0.105 + 0.14 * w + 0.07 * thick)) & (
+            y.abs() < 7 + 26 * cut + 5 * length
+        )
+        dx = x - (y - 22).clamp(0, 11) * 0.65
+        wire = (dx.abs() < 0.6 + 0.7 * thick) & (y > 4) & (y < 41) & (route < 0.58)
+        holes = (dx.square() + (y - 41).square() < 5) & (route < 0.58)
     valid = (present > 0.16) & (idx.abs() < 2 + gain * 6)
-    pad = (x.abs() < pitch * (0.105 + 0.14 * w + 0.07 * thick)) & (
-        y.abs() < 7 + 26 * cut + 5 * length
-    )
-    dx = x - (y - 22).clamp(0, 11) * 0.65
-    wire = (dx.abs() < 0.6 + 0.7 * thick) & (y > 4) & (y < 41) & (route < 0.58)
-    holes = (dx.square() + (y - 41).square() < 5) & (route < 0.58)
     mask = valid * (pad.float() + wire.float() * 0.52 + holes.float()).clamp(0, 1)
-    z = mask * (0.58 + 0.42 * bright) * (0.11 + 0.57 * amp)
+    if routed:
+        z = mask * (0.07 + 0.40 * bright)
+    else:
+        z = mask * (0.58 + 0.42 * bright) * (0.11 + 0.57 * amp)
     f = torch.arange(-4, 5, device="cuda")
     k = torch.exp(
         -0.5 * (f.square() + f[:, None].square()) / (0.4 + spread * 0.82).square()
@@ -279,12 +295,74 @@ def precise_batch(bank, noise):
     return torch.where(clean, F.avg_pool2d(t, 3), x).clamp(0, 1), t, clean.float()
 
 
+SURFACE = ("surface", "optics", "boundary", "routing", "joint")
+BALANCED = ("balanced", "bin", *SURFACE)
+THERMAL = ("thermal", *BALANCED)
+DETAIL = ("detail", *THERMAL)
+
+
+def surface_reference(adapt, signal, z, noise):
+    # Soft temperature boundaries at several orientations, with
+    # a weakly textured background and pre-integration sensor noise.
+    field = torch.randn(1, 1, 8, 8, device="cuda")
+    field = F.interpolate(field, size=signal.shape[-2:], mode="bicubic")
+    mask = torch.sigmoid(field * (10 + z[5:, 1:2] * 44))
+    sharp = F.avg_pool2d(mask, 3, 1, 1, count_include_pad=False)
+    soft = F.avg_pool2d(sharp, 5, 1, 2, count_include_pad=False)
+    mask = torch.lerp(sharp, soft, z[5:, 7:8])
+    scene = 0.09 + 0.72 * mask + 0.30 * (signal - 0.5)
+    if adapt in ("boundary", "routing", "joint"):
+        # Sample narrow thermal boundaries at sub-pixel positions. A Gaussian
+        # point spread function attenuates fine detail before sensor noise.
+        sharp = torch.sigmoid(field * (45 + 90 * z[5:, 1:2]))
+        k = torch.arange(-5, 6, device="cuda")
+        sigma = 0.58 + 1.10 * z[5:, 7:8]
+        kernel = torch.softmax(-0.5 * (k / sigma).square(), dim=-1)
+        edge = F.conv2d(F.pad(sharp, (5, 5, 5, 5), "reflect"), kernel)
+        edge = F.conv2d(edge, kernel.transpose(2, 3))
+        texture = F.avg_pool2d(signal, 5, 1, 2, count_include_pad=False)
+        scene = 0.12 + 0.76 * edge + 0.23 * (texture - 0.5)
+    if adapt == "joint":
+        # Vary the edge contrast and mix optical blur with smooth gradients.
+        mix = 0.1 + z[5:, 3:4] * 0.42
+        scene = torch.lerp(scene, 0.5 * (texture + soft), mix)
+    if adapt == "optics":
+        # Random intersecting objects with different contrast,
+        # edge width and thermal diffusion on each surface.
+        fields = torch.randn(2, 1, 6, 6, device="cuda")
+        fields = F.interpolate(fields, size=mask.shape[-2:], mode="bicubic")
+        high = torch.sigmoid(fields[0:1] * (12 + 50 * z[5:, 0:1]))
+        low = torch.sigmoid(fields[1:2] * (4 + 12 * z[5:, 8:9]))
+        mid = torch.lerp(low, high, z[5:, 6:7])
+        composite = torch.lerp(mid, mask, 0.27 + 0.55 * z[5:, 2:3])
+        local = F.avg_pool2d(composite, 3, 1, 1, count_include_pad=False)
+        diffuse = F.avg_pool2d(local, 7, 1, 3, count_include_pad=False)
+        image = torch.lerp(local, diffuse, z[5:, 4:5].square())
+        texture = F.avg_pool2d(signal, 5, 1, 2, count_include_pad=False)
+        scene = 0.07 + 0.86 * image + 0.14 * (texture - 0.5)
+    if noise is not None:
+        index = torch.randint(len(noise), (36,), device="cuda")
+        sensor = noise[index].reshape(6, 6, 48, 48)
+        sensor = sensor.transpose(1, 2).reshape_as(scene)
+    else:
+        sensor = torch.randn_like(scene)
+    scene += (0.009 + 0.018 * z[5:, 2:3]) * sensor
+    use = z[5:, 4:5] < 0.52
+    if adapt == "joint":
+        use = z[5:, 4:5] < 0.44
+    if adapt == "optics":
+        use = z[5:, 3:4] > 0.27
+    return scene.clamp(0, 1), use
+
+
 def refined_batch(bank, noise, adapt=False):
     t = bank[torch.randint(len(bank), (6,), device="cuda")].float() / 255
     z = torch.rand(6, 9, 1, 1, device="cuda")
     t = torch.where(z[:, :1] < 0.5, t.transpose(2, 3), t)
     t = torch.where(z[:, 1:2] < 0.5, t.flip(2), t)
     tile = connectors(4)
+    if adapt in ("routing", "joint"):
+        tile = torch.where(z[0, 8] < 0.72, connectors(4, routed=True), tile)
     tile = torch.where(
         torch.rand(4, 1, 1, 1, device="cuda") < 0.20, patterns(tile), tile
     )
@@ -313,7 +391,7 @@ def refined_batch(bank, noise, adapt=False):
     x = F.avg_pool2d(a, 3) + (0.005 + 0.018 * z[:, 5:6]) * torch.randn_like(
         t[:, :, ::3, ::3]
     )
-    level = (z[:, 7:8] < (0.53 if adapt == "balanced" else 0.4)).float()
+    level = (z[:, 7:8] < (0.53 if adapt in BALANCED else 0.4)).float()
     x = (
         x
         + 0.002 * torch.randn_like(x[:, :, :, :1])
@@ -333,6 +411,11 @@ def refined_batch(bank, noise, adapt=False):
     clean[3:4] = True
     clean[4:5] = False
     clean[5:] = sim
+    if adapt == "joint":
+        # Include moderately noisy connector rows without column artifacts.
+        x[0:1] = F.avg_pool2d(a[:1], 3)
+        x[0:1] += (0.004 + 0.016 * z[0:1, 5:6]) * torch.randn_like(x[:1])
+        x[0:1] += 0.005 * torch.randn_like(x[0:1, :, :, :1])
     if adapt == "sensor":
         # Sensor-like HR references include weak fluctuations. Train the network
         # to discriminate them from independent noise introduced after binning.
@@ -346,7 +429,7 @@ def refined_batch(bank, noise, adapt=False):
         ).clamp(0, 1)
         clean[5:] = True
         clean[2:3] = z[2:3, 4:5] < 0.38
-    if adapt in ("detail", "thermal", "balanced"):
+    if adapt in DETAIL:
         # Treat smooth surfaces and thin features equally, avoiding a bias
         # toward the brightest edges. Include gently textured sensor images.
         clean[2:3] = z[2:3, 4:5] < 0.50
@@ -358,7 +441,7 @@ def refined_batch(bank, noise, adapt=False):
             + 0.01 * torch.randn_like(real[:, :, :1, :])
         )
         t[5:] = torch.where(sim, (real + v).clamp(0, 1), t[5:])
-        if adapt in ("thermal", "balanced"):
+        if adapt in THERMAL:
             # Train both polarities of binned sensor data with correlated
             # fluctuations. The clean input here has no additional LR noise.
             u = t[5:]
@@ -372,12 +455,27 @@ def refined_batch(bank, noise, adapt=False):
                 + 0.37 * torch.randn_like(v[:, :, :, :1])
                 + 0.33 * torch.randn_like(v[:, :, :1, :])
             )
-            if adapt == "balanced":
+            if adapt in BALANCED:
                 # Keep native-resolution noise separate from post-sampling stripes.
-                keep = z[5:, 3:4] < 0.36
+                keep = z[5:, 3:4] < (0.81 if adapt == "joint" else 0.36)
                 t[5:] = torch.where(keep, (signal + level * v).clamp(0, 1), t[5:])
                 clean[5:] = sim | keep
                 clean[2:3] = z[2:3, 4:5] < 0.23
+                if adapt in SURFACE:
+                    scene, use = surface_reference(adapt, signal, z, noise)
+                    t[5:] = torch.where(use, scene, t[5:])
+                    clean[5:] = clean[5:] | use
+                if adapt == "bin":
+                    # Model weak sensor fluctuations on broad thermal surfaces.
+                    # Apply noise before integration, without extra LR noise.
+                    surface = F.avg_pool2d(signal, 9, 1, 4, count_include_pad=False)
+                    texture = torch.randn_like(surface)
+                    texture += 0.16 * torch.randn_like(surface[:, :, :, :1])
+                    texture += 0.12 * torch.randn_like(surface[:, :, :1, :])
+                    surface += (0.008 + 0.023 * z[5:, 2:3]) * texture
+                    use = z[5:, 4:5] < 0.46
+                    t[5:] = torch.where(use, surface.clamp(0, 1), t[5:])
+                    clean[5:] = clean[5:] | use
             else:
                 t[5:] = (signal + level * v).clamp(0, 1)
                 clean[5:] = True
@@ -400,7 +498,7 @@ def step(net, opt, bank, noise, tune, precise, refine, adapt):
         )(bank, noise)
     with torch.autocast("cuda", dtype=torch.bfloat16):
         y, logit = net(x)
-    p = 3 if adapt in ("detail", "thermal", "balanced") else 6
+    p = 3 if adapt in DETAIL else 6
     err = (y - t)[:, :, p:-p, p:-p]
     hp = err - F.avg_pool2d(err, 7, 1, 3, count_include_pad=False)
     grad = err.diff(dim=2).abs().mean() + err.diff(dim=3).abs().mean()
@@ -420,7 +518,7 @@ def step(net, opt, bank, noise, tune, precise, refine, adapt):
             + 0.02 * (err.square().mean((1, 2, 3)) + 1e-6).log().mean()
             + 0.17 * grad
         )
-    if adapt in ("detail", "thermal", "balanced"):
+    if adapt in DETAIL:
         loss = loss + 0.014 * (err[2:4].square().mean((1, 2, 3)) + 1e-6).log().mean()
     loss.backward()
     torch.nn.utils.clip_grad_norm_(net.parameters(), 0.12)
@@ -546,7 +644,7 @@ if __name__ == "__main__":
     p.add_argument("--steps", type=int, default=32000)
     p.add_argument("--refine", action="store_true")
     p.add_argument("--dense", action="store_true")
-    p.add_argument("--adapt", choices=["detail", "sensor", "thermal", "balanced"])
+    p.add_argument("--adapt", choices=["sensor", *DETAIL])
     p.add_argument("--precise", action="store_true")
     p.add_argument("--full", action="store_true")
     p.add_argument("--tune", action="store_true")

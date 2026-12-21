@@ -93,7 +93,7 @@ def views(run, x, count=4):
     return np.mean(outputs, axis=0)
 
 
-def holdout(folder, checkpoint):
+def holdout(folder, checkpoint, seed=287019, signal_seed=4321569):
     """New layouts and paired injection on the five original board backgrounds."""
     import csv
 
@@ -102,13 +102,13 @@ def holdout(folder, checkpoint):
 
     torch.set_num_threads(4)
     model = CalibratedSR("cuda")
-    scenes = list(boards(120, seed=287019))
+    scenes = list(boards(120, seed=seed))
     photos = [read_csv(p) for p in sorted(folder.glob("*.temperature.csv"))][1:6]
     if len(photos) != 5 or any(not np.ptp(t) for t in photos):
         raise ValueError("Expected five non-constant board frames in positions 02–06")
     x = [a for _, a, _ in scenes]
     signals = []
-    for i, (_, _, t) in enumerate(list(boards(60, seed=4321569))[::2]):
+    for i, (_, _, t) in enumerate(list(boards(60, seed=signal_seed))[::2]):
         b = photos[i % 5]
         background = 0.07 + 0.72 * (b - b.min()) / np.ptp(b)
         q = (t - t[0, 0]) * 0.4
@@ -267,11 +267,13 @@ if __name__ == "__main__":
     p.add_argument("--prepare", action="store_true")
     p.add_argument("--realtime", action="store_true")
     p.add_argument("--holdout", action="store_true")
+    p.add_argument("--board-seed", type=int, default=287019)
+    p.add_argument("--signal-seed", type=int, default=4321569)
     args = p.parse_args()
     ROOT.mkdir(parents=True, exist_ok=True)
     if args.holdout:
         if len(args.models) != 1:
             p.error("--holdout requires one board model")
-        holdout(args.folder, args.models[0])
+        holdout(args.folder, args.models[0], args.board_seed, args.signal_seed)
     else:
         compare(args.folder, args.video, args.models, args.prepare, args.realtime)
