@@ -36,7 +36,7 @@ class RefinedSR:
         self.clear = load(extended(), clear) if clear else None
         self.mixer = load(Mix(), mixer) if mixer else None
         self.board = load(ThermalSR(12), board) if board else None
-        self.spots = load(ThermalSR(12), spots)
+        self.spots = load(ThermalSR(12), spots) if spots else None
         self.trace = load(extended(), trace) if trace else None
         self.wide = load(extended(), wide) if wide else None
 
@@ -85,6 +85,10 @@ class RefinedSR:
 
     def clean(self, a):
         y = self.predict(a, self.clear, 0, 0)
+        return self.project(a, y)
+
+    @staticmethod
+    def project(a, y):
         for _ in range(2):
             dy = a - F.avg_pool2d(y[None, None], 3)
             y = (
@@ -95,8 +99,12 @@ class RefinedSR:
             )
         return y
 
+    modes = ("resolve", "fine", "board")
+
     @torch.inference_mode()
-    def __call__(self, x, mode="resolve"):
+    def __call__(self, x, mode=None):
+        if mode is None:
+            mode = self.modes[0]
         if (
             x.ndim != 2
             or min(x.shape) < 8
@@ -105,11 +113,17 @@ class RefinedSR:
             or x.max() > 1
         ):
             raise ValueError("Expected normalized finite 2D image, both axes >= 8")
-        if mode not in ("resolve", "fine", "board"):
+        if mode not in self.modes:
             raise ValueError(mode)
         if np.ptp(x) == 0:
             return np.full(tuple(i * 3 for i in x.shape), x.flat[0], dtype="f")
-        a, s, n, trust = self.input(x)
+        output = self.reconstruct(*self.input(x), mode)
+        out = output.clamp(0, 1).cpu().numpy()
+        if not np.isfinite(out).all():
+            raise ValueError("Invalid model output")
+        return out
+
+    def reconstruct(self, a, s, n, trust, mode):
         if trust < 1:
             output = self.clean(a)
         if trust > 0 and mode == "board":
@@ -140,7 +154,4 @@ class RefinedSR:
             output = self.display(output, n)
         elif mode == "board":
             output = torch.lerp(output, self.display(output, n), 0.43)
-        out = output.clamp(0, 1).cpu().numpy()
-        if not np.isfinite(out).all():
-            raise ValueError("Invalid model output")
-        return out
+        return output

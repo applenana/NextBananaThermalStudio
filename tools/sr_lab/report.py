@@ -77,6 +77,9 @@ def main():
     methods.add_argument(
         "--refined", action="store_true", help="Report compare4.py results"
     )
+    methods.add_argument(
+        "--spatial", action="store_true", help="Report compare5.py results"
+    )
     args = parser.parse_args()
     root = Path("build/sr2") if args.real else ROOT
     if args.deep:
@@ -84,10 +87,17 @@ def main():
     if args.refined:
         root = Path("build/sr4")
 
+    if args.spatial:
+        root = Path("build/sr5")
     index = (root / "cases.txt").read_text(encoding="utf8").splitlines()
     catalog = {}
     for group in [
         "native",
+        "newplain",
+        "newnoisy",
+        "newembedded",
+        "stripes",
+        "bars",
         "area",
         "blur",
         "chart",
@@ -146,13 +156,31 @@ def main():
                 columns = ("input", "focus", "resolve", "fine")
                 if "board" in names:
                     columns = ("input", "focus", "fine", "board")
+            if args.spatial:
+                columns = ("input", "pft_tv_default", "fine", "inspect")
             sheet(
                 [[(d, n, d.name[-2:] + "  " + n) for n in columns] for d in folders],
                 "all.png",
                 root,
             )
         for d in folders:
-            if args.refined:
+            if args.spatial:
+                cells = [
+                    (
+                        "input",
+                        "Sensor / nearest" if group == "native" else "Input / nearest",
+                    ),
+                    ("pft_tv_default", "PFT TV + default filter")
+                    if group == "native"
+                    else ("resolve", "Resolve / previous"),
+                    ("fine", "Fine / previous"),
+                ]
+                if group == "native":
+                    cells.append(("board", "Board / previous"))
+                cells.extend([("precision", "Precision"), ("inspect", "Inspect")])
+                if group != "native":
+                    cells.append(("ref", "Reference"))
+            elif args.refined:
                 cells = [
                     ("input", "Input / nearest"),
                     ("deep", "Deep / previous"),

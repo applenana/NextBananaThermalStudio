@@ -62,6 +62,8 @@ def main():
     modes.add_argument(
         "--mode",
         choices=(
+            "precision",
+            "inspect",
             "resolve",
             "fine",
             "board",
@@ -88,7 +90,11 @@ def main():
     x = (t - t.min()) / max(float(np.ptp(t)), 1.0e-6)
     torch.backends.cudnn.allow_tf32 = False
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    if not args.denoise and args.mode in ("resolve", "fine", "board"):
+    if not args.denoise and args.mode in ("precision", "inspect"):
+        from spatial_sr import SpatialSR
+
+        y = SpatialSR(device)(x, args.mode)
+    elif not args.denoise and args.mode in ("resolve", "fine", "board"):
         from refined_sr import RefinedSR
 
         y = RefinedSR(WEIGHTS, device)(x, args.mode)

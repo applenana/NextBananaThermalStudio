@@ -12,13 +12,22 @@ from train_trace import lines, scenes
 from upscale import WEIGHTS
 
 
-def train(clean=False):
+def train(clean=False, grating=None):
     torch.manual_seed(967)
     torch.backends.cudnn.allow_tf32 = True
     start = time.monotonic()
     model = extended(WEIGHTS / ("sharp.pth" if clean else "restore.pth")).to(
         "cuda", memory_format=torch.channels_last
     )
+    if grating:
+        from frames5 import OUT as directory
+
+        directory.mkdir(parents=True, exist_ok=True)
+        model.load_state_dict(
+            torch.load(WEIGHTS / "clear.pth", weights_only=True, map_location="cpu")
+        )
+    else:
+        directory = OUT
     steps = 12000 if clean else 18000
     opt = torch.optim.AdamW(model.parameters(), lr=0.000117, fused=True)
     lr = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=0.000004)
@@ -35,9 +44,11 @@ def train(clean=False):
             t = t.flip(2)
         if i % 8 < 4:
             t = 1 - t
-        if i % 5 == 0:
+        if grating:
+            t[:5] = grating(t[:5])
+        elif i % 5 == 0:
             t[:4] += lines(4, "cuda")
-        if i % 3 == 0:
+        if i % 3 == 0 and not grating:
             t = F.avg_pool2d(t, 3, 1, 1, count_include_pad=False)
         t = t.clamp(0, 1)
         if clean:
@@ -68,9 +79,11 @@ def train(clean=False):
             print(i, loss.item(), round(time.monotonic() - start, 1), flush=True)
             if not torch.isfinite(loss):
                 raise ValueError("Training diverged")
-        if i % 6000 == 0:
+        if i % (3000 if grating else 6000) == 0:
             prefix = "clear" if clean else "wide"
-            torch.save(model.state_dict(), OUT / f"{prefix}_{i}.pth")
+            if grating:
+                prefix = "grating"
+            torch.save(model.state_dict(), directory / f"{prefix}_{i}.pth")
 
 
 if __name__ == "__main__":

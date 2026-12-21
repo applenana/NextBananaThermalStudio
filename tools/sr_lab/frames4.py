@@ -14,7 +14,7 @@ from vivid import ROOT
 OUT = Path("build/sr4")
 
 
-def verify():
+def verify(extra=()):
     seen = set()
     for folder, count in [
         (ROOT / "m3fd", 50),
@@ -24,6 +24,7 @@ def verify():
         (PREVIOUS / "unseen", 48),
         (OUT / "train", 480),
         (OUT / "holdout", 96),
+        *extra,
     ]:
         files = sorted(folder.glob("*.png"))
         if len(files) != count:
@@ -37,8 +38,8 @@ def verify():
     print("distinct", len(seen))
 
 
-def main():
-    rng = np.random.default_rng(51423)
+def main(root=OUT, seed=51423, val=96, train=480, extra=()):
+    rng = np.random.default_rng(seed)
     seen = {
         hashlib.sha256(p.read_bytes()).hexdigest()
         for folder in [
@@ -47,12 +48,13 @@ def main():
             PREVIOUS / "extra",
             PREVIOUS / "final",
             PREVIOUS / "unseen",
+            *extra,
         ]
         for p in folder.glob("*.png")
     }
     jobs = []
-    for split, folder, count in [("val", "holdout", 96), ("train", "train", 480)]:
-        (OUT / folder).mkdir(parents=True, exist_ok=True)
+    for split, folder, count in [("val", "holdout", val), ("train", "train", train)]:
+        (root / folder).mkdir(parents=True, exist_ok=True)
         files = listing(split)
         kept = 0
         for i in rng.permutation(len(files)):
@@ -66,12 +68,12 @@ def main():
                 break
         if kept != count:
             raise ValueError(kept)
-    (OUT / "manifest.json").write_text(json.dumps(jobs))
+    (root / "manifest.json").write_text(json.dumps(jobs))
     with ThreadPoolExecutor(10) as pool:
-        for i, _ in enumerate(pool.map(lambda j: download(j, OUT), jobs), 1):
+        for i, _ in enumerate(pool.map(lambda j: download(j, root), jobs), 1):
             if i % 24 == 0:
                 print(i, flush=True)
-    verify()
+    verify([(root / "holdout", val), (root / "train", train)] if root != OUT else ())
 
 
 if __name__ == "__main__":

@@ -14,8 +14,8 @@ from upscale import WEIGHTS
 from vivid import ROOT
 
 
-def scenes(rng):
-    for folder in (ROOT / "m3fd", PREVIOUS / "extra", OUT / "train"):
+def scenes(rng, extra=()):
+    for folder in (ROOT / "m3fd", PREVIOUS / "extra", OUT / "train", *extra):
         for p in sorted(folder.glob("*.png")):
             im = cv2.imread(str(p), 0).astype("f") / 255
             for _ in range(22):

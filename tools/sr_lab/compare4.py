@@ -14,10 +14,11 @@ from refined_sr import RefinedSR
 from upscale import WEIGHTS
 
 
-def holdout():
-    verify()
-    rng = np.random.default_rng(39108)
-    for p in sorted((OUT / "holdout").glob("*.png")):
+def holdout(root=OUT, seed=39108):
+    if root == OUT:
+        verify()
+    rng = np.random.default_rng(seed)
+    for p in sorted((root / "holdout").glob("*.png")):
         im = cv2.imread(str(p), 0)
         y, x = (np.array(im.shape) - [270, 360]) // 2
         ref = im[y : y + 270, x : x + 360].astype("f") / 255

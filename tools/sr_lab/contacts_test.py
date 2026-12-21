@@ -70,7 +70,7 @@ def measure(image, ref, rows):
     ]
 
 
-def report(models, count, seed, save=False):
+def report(models, count, seed, save=False, root=OUT):
     rng = np.random.default_rng(seed)
     pairs = [generate(rng) for _ in range(count)]
     sheet = []
@@ -98,7 +98,7 @@ def report(models, count, seed, save=False):
                 )
         print(key, np.round(np.mean(scores, axis=0), 3), flush=True)
     if save:
-        cv2.imwrite(str(OUT / "contacts.png"), np.vstack(sheet))
+        cv2.imwrite(str(root / "contacts.png"), np.vstack(sheet))
 
 
 if __name__ == "__main__":

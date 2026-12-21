@@ -219,3 +219,72 @@ class TestRefinedSR(unittest.TestCase):
             res.append(point_scores(self.model(low, "fine"), coords))
         self.assertLess(np.mean(res, 0)[0], 5)
         self.assertGreater(np.mean(res, 0)[2], 35)
+
+
+class TestSpatialSR(unittest.TestCase):
+    test_invalid_input = TestAdaptiveSR.test_invalid_input
+    test_noisy_structure = TestAdaptiveSR.test_noisy_structure
+
+    @classmethod
+    def setUpClass(cls):
+        from spatial_sr import SpatialSR
+
+        torch.set_num_threads(2)
+        cls.model = SpatialSR()
+
+    def test_modes(self):
+        for mode in self.model.modes:
+            flat = np.full((8, 12), 0.27, "f")
+            np.testing.assert_array_equal(
+                self.model(flat, mode), np.full((24, 36), 0.27, "f")
+            )
+            x = np.random.default_rng(559).random((19, 14), dtype="f")[::-1]
+            before = x.copy()
+            y = self.model(x, mode)
+            self.assertEqual(y.shape, (57, 42))
+            self.assertTrue(0 <= y.min() <= y.max() <= 1)
+            np.testing.assert_array_equal(x, before)
+
+    def test_estimated_line_correction(self):
+        rng = np.random.default_rng(289)
+        flat = np.full((90, 120), 0.45, "f")
+        flat[:, 40:81] = 0.62
+        bias = rng.normal(0, 0.009, (90, 1)) + rng.normal(0, 0.005, (1, 120))
+        x = flat + bias + rng.normal(0, 0.015, flat.shape)
+        with torch.inference_mode():
+            a = torch.from_numpy(x.astype("f"))[None, None]
+            corrected, weight = self.model.correct(a, 0.015)
+            self.assertGreater(float(weight), 0.5)
+            self.assertLess(
+                float((corrected[0, 0] - torch.from_numpy(flat)).square().mean()),
+                np.mean((x - flat) ** 2) * 0.86,
+            )
+            self.assertLess(abs(float(corrected.mean() - a.mean())), 1e-5)
+            tiny = a[:, :, :35, :35]
+            self.assertTrue(torch.equal(tiny, self.model.correct(tiny, 0.015)[0]))
+
+    def test_gratings(self):
+        from compare5 import patterns
+        from refined_sr import RefinedSR
+
+        old = RefinedSR()
+        _, x, ref = next(patterns(4359, 1))
+        err = lambda out: np.mean((out - ref) ** 2)
+        self.assertLess(err(self.model(x)), err(old(x)))
+
+    def test_pair_versus_single(self):
+        import cv2
+        from bench import resize
+        from targets4 import evaluate, target
+
+        scores = []
+        rng = np.random.default_rng(252)
+        for _ in range(6):
+            y, labels, coords = target(rng)
+            x = resize(cv2.GaussianBlur(y, (0, 0), 1.2))
+            x += rng.normal(0, 0.008, x.shape)
+            scores.append(evaluate(self.model(x, "inspect"), labels, coords))
+        s = np.mean(scores, 0)
+        self.assertLess(max(s[:3]), 7)
+        self.assertGreater(s[4], 60)
+        self.assertGreater(s[5], 90)
