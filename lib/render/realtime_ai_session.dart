@@ -107,7 +107,7 @@ class RealtimeAiSession extends ChangeNotifier {
     try {
       final result =
           await (_infer?.call(input, report) ??
-              input.enhanceAsync(onProgress: report));
+              input.enhanceAsync(onProgress: report, realtime: true));
       if (current()) {
         _result = result;
         elapsedMs = clock.elapsedMilliseconds;

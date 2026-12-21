@@ -23,13 +23,14 @@ final class MobileSr {
             if (!call.method.equals("infer")) { reply.notImplemented(); return; }
             float[] x = call.argument("input");
             String prefer = call.argument("prefer");
+            boolean realtime = Boolean.TRUE.equals(call.argument("realtime"));
             if (x == null || x.length != 120 * 90 ||
                     !("gpu".equals(prefer) || "cpu".equals(prefer))) {
                 reply.error("input", "需要 120×90 热像和有效的处理器选项", null); return;
             }
             worker.execute(() -> {
                 try {
-                    Map<String,Object> response = engine.infer(x, prefer);
+                    Map<String,Object> response = engine.infer(x, prefer, realtime);
                     main.post(() -> reply.success(response));
                 } catch (Exception | LinkageError e) {
                     engine.release();

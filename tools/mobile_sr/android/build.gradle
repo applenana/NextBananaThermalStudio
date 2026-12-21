@@ -10,6 +10,14 @@ android {
         ndk { abiFilters 'arm64-v8a' }
     }
     sourceSets.main.assets.srcDir '../../../build/mobile-sr/assets'
+    sourceSets.main.java.srcDir '../../../android/mobile-sr/src/main/java'
+    // Non-debuggable local benchmark, using the same test key as the debug APK.
+    buildTypes {
+        benchmark {
+            initWith release
+            signingConfig signingConfigs.debug
+        }
+    }
     androidResources { noCompress += 'tflite' }
 }
 dependencies {

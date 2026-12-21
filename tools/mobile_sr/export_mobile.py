@@ -30,7 +30,7 @@ def encode(net):
 
     codes = {}
 
-    def op(name, kind, inputs, n, options, scale=1):
+    def op(name, kind, inputs, n, options, scale=1, size=None):
         if kind not in codes:
             code = s.OperatorCodeT()
             code.builtinCode = code.deprecatedBuiltinCode = kind
@@ -38,7 +38,7 @@ def encode(net):
             model.operatorCodes.append(code)
         layer = s.OperatorT()
         layer.opcodeIndex = codes[kind]
-        out = tensor(name, [1, 90 * scale, 120 * scale, n])
+        out = tensor(name, [1, *(size or [90 * scale, 120 * scale]), n])
         layer.inputs, layer.outputs = inputs, [out]
         layer.builtinOptions = options
         layer.builtinOptionsType = getattr(
@@ -50,8 +50,9 @@ def encode(net):
     ops = s.BuiltinOperator
     x = tensor("field", [1, 90, 120, 1])
     graph.inputs = [x]
-    inputs = [x]
-    for k in (3, 7):
+    board = hasattr(net, "stats")
+    inputs = [] if board else [x]
+    for k in (3, 5, 9) if board else (3, 7):
         avg = s.Pool2DOptionsT()
         avg.filterWidth = avg.filterHeight = k
         avg.strideW = avg.strideH = 1
@@ -61,24 +62,79 @@ def encode(net):
     cat = s.ConcatenationOptionsT()
     cat.axis = 3
     z = op("features", ops.CONCATENATION, inputs, 3, cat)
-    for i, layer in enumerate(net.layers):
+
+    def conv(a, layer, gain=1.0, scale=1.0, act=None):
+        i = len(graph.operators) if board else len(graph.operators) - 5
         weight = layer.weight.detach().numpy().transpose(0, 2, 3, 1).copy()
         bias = layer.bias.detach().numpy().copy()
-        # Fold feature and residual gains into adjacent convolution weights.
-        if i == 0:
-            weight *= [1, 12, 6]
-        last = i == len(net.layers) - 1
-        if last:
-            weight *= 0.1
-            bias *= 0.1
+        weight *= gain
+        weight *= scale
+        bias *= scale
         kernel = tensor(f"kernel{i}", list(weight.shape), weight)
         b = tensor(f"bias{i}", list(bias.shape), bias)
         opts = s.Conv2DOptionsT()
         opts.strideW = opts.strideH = 1
+        opts.dilationHFactor, opts.dilationWFactor = layer.dilation
+        if layer.dilation != (1, 1):
+            model.operatorCodes[codes[ops.CONV_2D]].version = 2
         opts.padding = s.Padding.SAME
-        if not last:
+        if act == "relu":
             opts.fusedActivationFunction = s.ActivationFunctionType.RELU
-        z = op(f"conv{i}", ops.CONV_2D, [z, kernel, b], len(bias), opts)
+        size = graph.tensors[a].shape[1:3]
+        out = op(f"conv{i}", ops.CONV_2D, [a, kernel, b], len(bias), opts, size=size)
+        if act == "leaky":
+            opts = s.LeakyReluOptionsT()
+            opts.alpha = 0.1
+            out = op(f"leaky{i}", ops.LEAKY_RELU, [out], len(bias), opts, size=size)
+        return out
+
+    def avgpool(a, height, width):
+        opts = s.Pool2DOptionsT()
+        opts.filterWidth = opts.strideW = width
+        opts.filterHeight = opts.strideH = height
+        opts.padding = s.Padding.VALID
+        _, h, w, n = graph.tensors[a].shape
+        return op(
+            f"pool{len(graph.operators)}",
+            ops.AVERAGE_POOL_2D,
+            [a],
+            n,
+            opts,
+            size=[h // height, w // width],
+        )
+
+    def add(a, b):
+        return op(
+            f"add{len(graph.operators)}",
+            ops.ADD,
+            [a, b],
+            graph.tensors[a].shape[-1],
+            s.AddOptionsT(),
+        )
+
+    if board:
+        gain = [24.0, 12.0, 6.0]
+        h = conv(z, net.stats[0], gain, act="relu")
+        for layer in (net.stats[2], net.stats[4]):
+            h = conv(h, layer, act="relu")
+        r = avgpool(h, 1, 120)
+        c = avgpool(h, 90, 1)
+        cond = conv(conv(avgpool(r, 90, 1), net.cond[0], act="relu"), net.cond[2])
+        z = add(conv(z, net.head, gain), cond)
+        z = add(add(z, conv(r, net.row)), conv(c, net.col))
+        for block in net.body:
+            z = add(z, conv(conv(z, block[0], act="leaky"), block[2], scale=0.2))
+        z = conv(conv(z, net.tail[0], act="leaky"), net.tail[2], scale=0.1)
+    else:
+        for i, layer in enumerate(net.layers):
+            last = i == len(net.layers) - 1
+            z = conv(
+                z,
+                layer,
+                [1, 12, 6] if i == 0 else 1.0,
+                0.1 if last else 1.0,
+                None if last else "relu",
+            )
     z = op("residual", ops.ADD, [z, x], 9, s.AddOptionsT())
     opt = s.DepthToSpaceOptionsT()
     opt.blockSize = 3
@@ -91,7 +147,12 @@ def encode(net):
 @torch.inference_mode()
 def export(path, probe=None):
     state = torch.load(path, map_location="cpu", weights_only=True)
-    net = MobileSR(len(state["layers.0.bias"]), len(state) // 2)
+    if "head.weight" in state:
+        from train_board import board_model
+
+        net = board_model(state)
+    else:
+        net = MobileSR(len(state["layers.0.bias"]), len(state) // 2)
     net.load_state_dict(state)
     net.eval()
     blob = encode(net)
@@ -105,7 +166,8 @@ def export(path, probe=None):
     pattern = 0.12 + 0.46 * ramp + 0.20 * (ramp > 0.4) + 0.16 * edge + 0.02 * test
     err = 0
     for a in (test, ramp, edge, np.full_like(test, 0.5), pattern.astype("f")):
-        expected = net(torch.from_numpy(a)[None, None])[0, 0].numpy()
+        output = net(torch.from_numpy(a)[None, None])
+        expected = (output[0] if isinstance(output, tuple) else output)[0, 0].numpy()
         rt.set_tensor(rt.get_input_details()[0]["index"], a[None, :, :, None])
         rt.invoke()
         out = rt.get_tensor(rt.get_output_details()[0]["index"])[0, :, :, 0]
@@ -118,7 +180,25 @@ def export(path, probe=None):
     print(path.name, len(blob), "bytes, max error", err, flush=True)
     if probe:
         probe.mkdir(parents=True, exist_ok=True)
-        (probe / "tiny3x.tflite").write_bytes(blob)
+        if hasattr(net, "stats"):
+            from compare_board import views
+            from evaluate_mobile import runner
+
+            lite = Path("android/app/src/main/assets/tiny3x.tflite")
+            (probe / "tiny3x.tflite").write_bytes(lite.read_bytes())
+            (probe / "board3x.tflite").write_bytes(blob)
+            small = runner(lite)
+            small(a).astype("<f4").tofile(probe / "cpu.f32")
+            board = runner(output)
+            views(board, a, 2).astype("<f4").tofile(probe / "gpu.f32")
+            views(board, a, 4).astype("<f4").tofile(probe / "photo.f32")
+            rt = Interpreter(model_path=str(lite), num_threads=1)
+            rt.allocate_tensors()
+            rt.set_tensor(rt.get_input_details()[0]["index"], a[None, :, :, None])
+            rt.invoke()
+            expected = rt.get_tensor(rt.get_output_details()[0]["index"])[0, :, :, 0]
+        else:
+            (probe / "tiny3x.tflite").write_bytes(blob)
         a.astype("<f4").tofile(probe / "input.f32")
         expected.astype("<f4").tofile(probe / "reference.f32")
 

@@ -1193,7 +1193,7 @@ class _SettingsPlaceholderState extends State<_SettingsPlaceholder> {
               icon: Icons.memory,
               title: 'AI 超分处理器',
               subtitle: MobileAiSettings.supported
-                  ? '实时和照片共用 · 120×90 → 360×270 · GPU 不可用时回退 CPU'
+                  ? '照片使用精细模型 · 实时预览在 GPU 不可用时回退到 CPU 轻量模型'
                   : '当前设备架构不支持移动超分',
               child: ValueListenableBuilder<MobileAiBackend>(
                 valueListenable: MobileAiSettings.preferred,

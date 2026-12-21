@@ -155,6 +155,7 @@ class PhotoAiRuntime {
     int w,
     int h, {
     MobileAiBackend backend = MobileAiBackend.cpu,
+    bool realtime = false,
     PhotoAiProgressCallback? onProgress,
   }) {
     onProgress?.call(const PhotoAiProgress('queued'));
@@ -173,6 +174,7 @@ class PhotoAiRuntime {
               .invokeMapMethod<String, dynamic>('infer', {
                 'input': source,
                 'prefer': backend.name,
+                'realtime': realtime,
               });
           final output = reply?['output'];
           if (output is! Float32List || output.length != w * h * 9) {

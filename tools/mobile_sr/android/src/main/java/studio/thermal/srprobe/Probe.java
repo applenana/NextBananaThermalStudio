@@ -10,6 +10,7 @@ import android.util.Log;
 import android.view.View;
 import android.widget.*;
 import com.google.ai.edge.litert.*;
+import com.applenana.thermal.sr.SrEngine;
 import java.io.*;
 import java.nio.*;
 import java.util.*;
@@ -82,6 +83,11 @@ public final class Probe extends Activity {
                 float[] x = load("input.f32", 90 * 120);
                 Bitmap inputImage = bitmap(x, 120, 90);
                 runOnUiThread(() -> show(source, inputImage));
+                if (getIntent().getBooleanExtra("engine", false)) {
+                    benchmarkEngine(x);
+                    report("Benchmark complete");
+                    return;
+                }
                 List<String> variants = new ArrayList<>();
                 for (String dir : getAssets().list("")) {
                     if (getIntent().getBooleanExtra("mainOnly", false)) break;
@@ -91,11 +97,47 @@ public final class Probe extends Activity {
                 variants.add("");
                 for (String dir : variants) runVariant(dir, x);
                 report("Benchmark complete");
-            } catch (Exception e) {
+            } catch (Exception | LinkageError e) {
                 runOnUiThread(() -> status.setText("读取样本失败：" + e.getMessage()));
                 report(e.toString());
             }
         }, "sr-probe").start();
+    }
+    private void benchmarkEngine(float[] x) throws Exception {
+        SrEngine engine = new SrEngine(getAssets());
+        try {
+            int count = Math.max(100, Math.min(1000, getIntent().getIntExtra("frames", 200)));
+            for (String label : new String[]{"gpu", "photo", "cpu"}) {
+                boolean realtime = !label.equals("photo");
+                String mode = realtime ? label : "gpu";
+                int n = realtime ? count : 100;
+                float[] expected = load(label + ".f32", 270 * 360);
+                runOnUiThread(() -> status.setText("正在测试上位机推理 · " + label));
+                double[] times = new double[n];
+                double error = 0;
+                float[] output = null;
+                for (int i = -10; i < n; i++) {
+                    long start = System.nanoTime();
+                    Map<String, Object> r = engine.infer(x, mode, realtime);
+                    if (i >= 0) times[i] = (System.nanoTime() - start) / 1e6;
+                    if (!mode.equals(r.get("device"))) throw new IOException("fallback " + r.get("fallback"));
+                    output = (float[]) r.get("output");
+                    for (int j = 0; j < output.length; j++)
+                        error = Math.max(error, Math.abs(output[j] - expected[j]));
+                }
+                Arrays.sort(times);
+                report(String.format(Locale.ROOT,
+                    "SrEngine %s N=%d P50 %.2f ms P95 %.2f ms max |error| %.6f",
+                    label, n, times[n/2], times[(int)Math.ceil(n*0.95)-1], error));
+                if ("gpu".equals(mode)) {
+                    Bitmap result = bitmap(output, 360, 270);
+                    runOnUiThread(() -> show(resultView, result));
+                }
+            }
+            runOnUiThread(() -> status.setText("推理测试完成 · 上图为 GPU 结果"));
+        } finally {
+            engine.release();
+        }
     }
     private void runVariant(String dir, float[] x) throws IOException {
         String label = dir.isEmpty() ? "main" : dir.substring(0, dir.length()-1);

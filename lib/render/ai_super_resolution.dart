@@ -145,6 +145,7 @@ class PhotoRenderInput {
 
   Future<RenderedFrame> enhanceAsync({
     PhotoAiProgressCallback? onProgress,
+    bool realtime = false,
   }) async {
     if (!supportsAiScale) throw const FormatException('当前照片不支持此模型倍率');
     final prepareClock = Stopwatch()..start();
@@ -169,6 +170,7 @@ class PhotoRenderInput {
       source.width,
       source.height,
       backend: backend,
+      realtime: realtime,
       onProgress: (progress) {
         latest = progress;
         onProgress?.call(progress);
