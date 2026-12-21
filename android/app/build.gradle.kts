@@ -64,6 +64,11 @@ android {
             manifestPlaceholders["appLabel"] = "BananaThermal SR"
         }
         release {
+            // Allow AOT performance tests without replacing the production app.
+            if (!hasReleaseSigning && providers.environmentVariable("BANANA_SR_PREVIEW").orNull == "1") {
+                applicationIdSuffix = ".srpreview"
+                manifestPlaceholders["appLabel"] = "BananaThermal SR"
+            }
             // 本地未配置 key.properties 时保留 debug 回退，方便开发构建；
             // GitHub tag 构建会强制注入持久 release 密钥，不允许静默换签名。
             signingConfig = if (hasReleaseSigning) {

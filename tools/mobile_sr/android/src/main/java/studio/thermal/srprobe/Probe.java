@@ -82,28 +82,40 @@ public final class Probe extends Activity {
                 float[] x = load("input.f32", 90 * 120);
                 Bitmap inputImage = bitmap(x, 120, 90);
                 runOnUiThread(() -> show(source, inputImage));
-                float[] ref = load("reference.f32", 270 * 360);
-                int successes = 0;
-                for (Accelerator mode : new Accelerator[]{Accelerator.CPU, Accelerator.GPU}) {
-                    runOnUiThread(() -> status.setText("内置样本 · 正在测试 " + mode + "…"));
-                    try {
-                        Bitmap resultImage = bitmap(measure(mode, x, ref), 360, 270);
-                        runOnUiThread(() -> {
-                            show(resultView, resultImage);
-                            resultTitle.setText("3 倍超分 · 360 × 270 · " + mode + " 请求");
-                        });
-                        successes++;
-                    }
-                    catch (Exception | LinkageError e) { report(mode + ": " + e); }
+                List<String> variants = new ArrayList<>();
+                for (String dir : getAssets().list("")) {
+                    if (getIntent().getBooleanExtra("mainOnly", false)) break;
+                    if (Arrays.asList(getAssets().list(dir)).contains("tiny3x.tflite"))
+                        variants.add(dir + "/");
                 }
-                String outcome = successes == 2 ? "CPU、GPU 测试完成" :
-                    successes == 1 ? "一项测试失败，已保留成功结果" : "推理失败，详见下方记录";
-                runOnUiThread(() -> status.setText("内置样本 · " + outcome));
+                variants.add("");
+                for (String dir : variants) runVariant(dir, x);
+                report("Benchmark complete");
             } catch (Exception e) {
                 runOnUiThread(() -> status.setText("读取样本失败：" + e.getMessage()));
                 report(e.toString());
             }
         }, "sr-probe").start();
+    }
+    private void runVariant(String dir, float[] x) throws IOException {
+        String label = dir.isEmpty() ? "main" : dir.substring(0, dir.length()-1);
+        float[] ref = load(dir + "reference.f32", 270 * 360);
+        int successes = 0;
+        for (Accelerator mode : new Accelerator[]{Accelerator.CPU, Accelerator.GPU}) {
+            runOnUiThread(() -> status.setText(label + " · 正在测试 " + mode + "…"));
+            try {
+                Bitmap resultImage = bitmap(measure(dir, label, mode, x, ref), 360, 270);
+                runOnUiThread(() -> {
+                    show(resultView, resultImage);
+                    resultTitle.setText("3 倍超分 · 360 × 270 · " + mode + " 请求");
+                });
+                successes++;
+            }
+            catch (Exception | LinkageError e) { report(label + " " + mode + ": " + e); }
+        }
+        String outcome = successes == 2 ? "CPU、GPU 测试完成" :
+            successes == 1 ? "一项测试失败，已保留成功结果" : "推理失败，详见下方记录";
+        runOnUiThread(() -> status.setText("内置样本 · " + outcome));
     }
     private float[] load(String name, int count) throws IOException {
         byte[] bytes = new byte[count * 4];
@@ -115,15 +127,16 @@ public final class Probe extends Activity {
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(dst);
         return dst;
     }
-    private float[] measure(Accelerator mode, float[] x, float[] ref) throws Exception {
+    private float[] measure(String dir, String label, Accelerator mode, float[] x, float[] ref) throws Exception {
         long start = System.nanoTime();
-        try (CompiledModel model = CompiledModel.create(getAssets(), "tiny3x.tflite",
+        try (CompiledModel model = CompiledModel.create(getAssets(), dir + "tiny3x.tflite",
                 new CompiledModel.Options(mode))) {
             List<TensorBuffer> ins = model.createInputBuffers();
             List<TensorBuffer> outs = model.createOutputBuffers();
             try {
                 double initMs = (System.nanoTime() - start) / 1e6;
-                double[] times = new double[100];
+                int count = Math.max(100, Math.min(2000, getIntent().getIntExtra("frames", 200)));
+                double[] times = new double[count];
                 double max = 0;
                 float[] result = null;
                 for (int i = -10; i < times.length; i++) {
@@ -140,8 +153,8 @@ public final class Probe extends Activity {
                 }
                 Arrays.sort(times);
                 report(String.format(Locale.ROOT,
-                    "%s requested: init %.1f ms, P50 %.2f ms, P95 %.2f ms, max |error| %.6f",
-                    mode, initMs, (times[49]+times[50])/2, times[94], max));
+                    "%s %s requested: N=%d init %.1f ms, P50 %.2f ms, P95 %.2f ms, max |error| %.6f",
+                    label, mode, count, initMs, times[count/2], times[(int)Math.ceil(count*0.95)-1], max));
                 return result;
             } finally {
                 for (TensorBuffer b : outs) b.close();

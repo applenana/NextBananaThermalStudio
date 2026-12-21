@@ -127,24 +127,21 @@ class PhotoRenderInput {
     maxOverride: max,
   );
 
-  (RenderedFrame, RenderedFrame) _prepareAi() {
-    final measured = render(scale: aiScale);
-    final source = renderPipeline(
-      thermalFrame: temperatures,
-      srcW: width,
-      srcH: height,
-      params: params.copyWith(
-        upsampleScale: 1,
-        fusion: const FusionParams(),
-        // The Windows networks estimate noise from native unfiltered samples.
-        bilateralEnabled:
-            aiModel == PhotoAiModel.mobile3x && params.bilateralEnabled,
-      ),
-      minOverride: aiModel == PhotoAiModel.mobile3x ? measured.tMin : null,
-      maxOverride: aiModel == PhotoAiModel.mobile3x ? measured.tMax : null,
-    );
-    return (measured, source);
-  }
+  // Both networks learn denoising from native samples. Filtering here erases
+  // small targets. The display range is applied later by _AiColorTask.
+  RenderedFrame renderModelInput() => renderPipeline(
+    thermalFrame: temperatures,
+    srcW: width,
+    srcH: height,
+    params: params.copyWith(
+      upsampleScale: 1,
+      fusion: const FusionParams(),
+      bilateralEnabled: false,
+    ),
+  );
+
+  (RenderedFrame, RenderedFrame) _prepareAi() =>
+      (render(scale: aiScale), renderModelInput());
 
   Future<RenderedFrame> enhanceAsync({
     PhotoAiProgressCallback? onProgress,
@@ -154,6 +151,17 @@ class PhotoRenderInput {
     onProgress?.call(const PhotoAiProgress('preprocess'));
     final (measured, source) = await Isolate.run(_prepareAi);
     prepareClock.stop();
+    if (aiModel == PhotoAiModel.mobile3x &&
+        (!source.hasFiniteTemperatureData ||
+            source.tMax - source.tMin < 1e-6)) {
+      onProgress?.call(
+        PhotoAiProgress(
+          'complete',
+          prepareMs: prepareClock.elapsedMilliseconds,
+        ),
+      );
+      return measured;
+    }
     PhotoAiProgress? latest;
     final enhanced = await PhotoAiRuntime.shared.infer(
       aiModel,

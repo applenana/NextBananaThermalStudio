@@ -4,7 +4,7 @@ enum PhotoAiModel {
   calibratedLive('calibrated_live', 'Calibrated · 实时', [3]),
   calibrated('calibrated', 'Calibrated · 精细', [3]),
   inspect('inspect', 'Inspect · 细节', [3]),
-  mobile3x('tiny3x', '移动轻量模型', [3]);
+  mobile3x('tiny3x', '热像 CNN · 手机', [3]);
 
   static const windowsModels = [calibratedLive, calibrated, inspect];
   static List<PhotoAiModel> get platformModels =>
@@ -19,7 +19,7 @@ enum PhotoAiModel {
   const PhotoAiModel(this.id, this.label, this.scales);
   String get inputLimit => this == mobile3x ? '输入须为 120×90' : '输出每边最多 1024';
   String get description => switch (this) {
-    mobile3x => '内置轻量模型，适用于 120×90 热像。',
+    mobile3x => '针对 120×90 热像训练，抑制条纹噪声并保留小热点。仅增强显示。',
     calibratedLive => '保留噪声识别和细节修正，减少翻转推理以提高帧率。',
     calibrated => '多方向推理后取平均，适合静态热像和精细观察。',
     inspect => '增强小目标和局部纹理，可能同时放大噪声。',

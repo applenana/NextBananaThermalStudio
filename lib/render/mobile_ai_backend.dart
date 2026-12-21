@@ -7,12 +7,12 @@ enum MobileAiBackend { cpu, gpu }
 class MobileAiSettings {
   static bool get supported => Abi.current() == Abi.androidArm64;
   static const key = 'ai.mobile.preferredBackend';
-  static final preferred = ValueNotifier(MobileAiBackend.cpu);
+  static final preferred = ValueNotifier(MobileAiBackend.gpu);
 
   static void load(SharedPreferences prefs) {
-    preferred.value = prefs.getString(key) == 'gpu'
-        ? MobileAiBackend.gpu
-        : MobileAiBackend.cpu;
+    preferred.value = prefs.getString(key) == 'cpu'
+        ? MobileAiBackend.cpu
+        : MobileAiBackend.gpu;
   }
 
   static Future<void> select(MobileAiBackend value) async {
