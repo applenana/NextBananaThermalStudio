@@ -288,3 +288,39 @@ class TestSpatialSR(unittest.TestCase):
         self.assertLess(max(s[:3]), 7)
         self.assertGreater(s[4], 60)
         self.assertGreater(s[5], 90)
+
+
+class TestCalibratedSR(unittest.TestCase):
+    test_invalid_input = TestAdaptiveSR.test_invalid_input
+    test_noisy_structure = TestAdaptiveSR.test_noisy_structure
+    test_modes = TestSpatialSR.test_modes
+
+    @classmethod
+    def setUpClass(cls):
+        from calibrated_sr import CalibratedSR
+
+        torch.set_num_threads(2)
+        cls.model = CalibratedSR()
+
+    @torch.inference_mode()
+    def test_classifier(self):
+        from spatial_sr import SpatialSR
+
+        x = np.tile(np.linspace(0.29, 0.64, 120, dtype="f"), (90, 1))
+        x[24:62, 30:64] += 0.22
+        self.assertLess(self.model.input(x)[-1], 0.1)
+        x += np.random.default_rng(256).normal(0, 0.014, x.shape)
+        self.assertGreater(self.model.input(x)[-1], 0.9)
+        small = x[::3, ::3]
+        self.assertEqual(
+            self.model.input(small)[1:], SpatialSR.input(self.model, small)[1:]
+        )
+
+    @torch.inference_mode()
+    def test_bounded_residual(self):
+        a = torch.rand(1, 1, 8, 11)
+        y = torch.rand(24, 33)
+        z = self.model.refine(a, y, 1.2, 0.013)
+        self.assertLessEqual((z - y).abs().max().item(), 0.060001)
+        other = self.model.refine(a + 0.03, y + 0.03, 1.2, 0.013)
+        self.assertTrue(torch.allclose(other, z + 0.03, atol=3e-6))

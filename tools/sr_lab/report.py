@@ -80,6 +80,9 @@ def main():
     methods.add_argument(
         "--spatial", action="store_true", help="Report compare5.py results"
     )
+    methods.add_argument(
+        "--calibrated", action="store_true", help="Report compare6.py results"
+    )
     args = parser.parse_args()
     root = Path("build/sr2") if args.real else ROOT
     if args.deep:
@@ -89,6 +92,8 @@ def main():
 
     if args.spatial:
         root = Path("build/sr5")
+    if args.calibrated:
+        root = Path("build/sr6")
     index = (root / "cases.txt").read_text(encoding="utf8").splitlines()
     catalog = {}
     for group in [
@@ -158,13 +163,29 @@ def main():
                     columns = ("input", "focus", "fine", "board")
             if args.spatial:
                 columns = ("input", "pft_tv_default", "fine", "inspect")
+            if args.calibrated:
+                columns = ("input", "pft_tv_default", "inspect", "calibrated")
             sheet(
                 [[(d, n, d.name[-2:] + "  " + n) for n in columns] for d in folders],
                 "all.png",
                 root,
             )
         for d in folders:
-            if args.spatial:
+            if args.calibrated:
+                cells = [("input", "Input / nearest")]
+                if group == "native":
+                    cells.append(("pft_tv_default", "PFT TV + default filter"))
+                cells.extend(
+                    [
+                        ("resolve", "Resolve"),
+                        ("precision", "Precision"),
+                        ("inspect", "Inspect"),
+                        ("calibrated", "Calibrated"),
+                    ]
+                )
+                if group != "native":
+                    cells.append(("ref", "Reference"))
+            elif args.spatial:
                 cells = [
                     (
                         "input",
@@ -250,6 +271,13 @@ def main():
             )
 
     template = Path(__file__).with_name("compare.html").read_text(encoding="utf8")
+    if args.calibrated:
+        from audit5 import main as audit
+
+        audit(
+            root, comparisons=(("resolve", "calibrated"), ("precision", "calibrated"))
+        )
+        template = template.replace("第五轮", "第六轮")
     payload = json.dumps(catalog).replace("<", r"\u003c")
     (root / "compare.html").write_text(
         template.replace("/*DATA*/{}", payload), encoding="utf8"

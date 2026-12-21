@@ -29,10 +29,11 @@ const data=/*DATA*/{};
 const [scene,a,b]=document.querySelectorAll('select');
 const frame=document.querySelector('figure'),slider=document.querySelector('input');
 const group={newplain:'第五轮留出 · 清晰',newnoisy:'第五轮留出 · 模糊加噪',newembedded:'第五轮留出 · 叠加小目标',stripes:'第五轮留出 · 行列条纹',bars:'第五轮 · 独立线卡',plain:'第四轮留出 · 清晰',noisy:'第四轮留出 · 模糊加噪',embedded:'第四轮留出 · 实景叠加弱目标',handheld:'新留出 · 任意角度拖影',fresh:'M3FD 新留出 · 面积采样',random:'M3FD 新留出 · 随机退化',motion:'M3FD 新留出 · 运动模糊',val:'M3FD 留出 · 面积采样',stress:'M3FD 留出 · 随机退化',test:'LLVIP 复测 · 面积采样',soft:'LLVIP 复测 · 模糊加噪',noise:'LLVIP 复测 · 方向模糊加条纹',native:'实拍',area:'平均采样',blur:'模糊加噪',small:'实拍降采样',chart:'合成靶标'};
-const labels={precision:'Precision · 保真',inspect:'Inspect · 细节',board:'Board · 电路板引脚',resolve:'Resolve · 保真融合',fine:'Fine · 细节显示',motion:'Motion · 运动去模糊',deep:'Deep · 保真重建',focus:'Focus · 细节显示',texture:'6 块模型 · 纹理微调',auto:'6 块模型 · 自适应',clean:'6 块模型 · 清晰源',crisp:'6 块模型 · 细节增强',input:'输入',ref:'参考真值',projected:'上一版 · 细节 CNN + 回投',local:'降噪 CNN',detail:'细节 CNN',mix:'两版 CNN 均值',cubic:'双三次',lanczos:'Lanczos 4',pft_l1:'PFT L1',pft_tv:'PFT TV',chas_author:'ChaSNet 2×',pbvs:'DRCT-L 8×',swinfu:'SwinFuSR 8×'};
+const labels={calibrated:'Calibrated · 整帧校正',precision:'Precision · 保真',inspect:'Inspect · 细节',board:'Board · 电路板引脚',resolve:'Resolve · 保真融合',fine:'Fine · 细节显示',motion:'Motion · 运动去模糊',deep:'Deep · 保真重建',focus:'Focus · 细节显示',texture:'6 块模型 · 纹理微调',auto:'6 块模型 · 自适应',clean:'6 块模型 · 清晰源',crisp:'6 块模型 · 细节增强',input:'输入',ref:'参考真值',projected:'上一版 · 细节 CNN + 回投',local:'降噪 CNN',detail:'细节 CNN',mix:'两版 CNN 均值',cubic:'双三次',lanczos:'Lanczos 4',pft_l1:'PFT L1',pft_tv:'PFT TV',chas_author:'ChaSNet 2×',pbvs:'DRCT-L 8×',swinfu:'SwinFuSR 8×'};
 for(const d of Object.keys(data))scene.add(new Option(group[d.split('_')[0]]+' · '+d.slice(d.indexOf('_')+1),d));
 const refined=Object.values(data).some(names=>names.includes('resolve'));
 const deep=Object.values(data).some(names=>names.includes('deep'));
+const calibrated=Object.values(data).some(names=>names.includes("calibrated"));
 const spatial=Object.values(data).some(names=>names.includes("inspect"));
 const updated=refined||deep||Object.values(data).some(names=>names.includes('auto'));
 if(updated&&data.native_00000004)scene.value='native_00000004';
@@ -57,6 +58,7 @@ function setup(){
     if(refined){left=native?'focus':'deep';right=native?'fine':'resolve'}
     if(scene.value==='native_00000004' && data[scene.value].includes('board'))right='board';
     if(spatial){left=native?'pft_tv_default':'resolve';right=native?'inspect':'precision'}
+    if(calibrated){left=native?'pft_tv_default':'resolve';right='calibrated'}
     const defaultKey=s===b?right:left;
     s.value=data[scene.value].includes(prev)?prev:defaultKey;
   }
@@ -70,7 +72,7 @@ frame.onpointerdown=e=>{e.preventDefault();frame.setPointerCapture(e.pointerId);
 frame.onpointermove=e=>{if(frame.hasPointerCapture(e.pointerId))drag(e)};
 if(updated){
   const hint=document.createElement('p');
-  hint.textContent=spatial?'实拍默认对比应用滤波下的 PFT TV 与 Inspect。查看第五轮留出图时，可选择 Precision 和参考真值。小目标可能误拆，请回看原始输入。':refined?'电路板引脚可比较 Focus 和 Board，微小热点可选 Fine。核实热点时，请查看原始输入和 Resolve。拖影图可手动选择 Motion，带参考图的场景可直接核对真值。':deep?'实拍默认对比上一轮细节增强和 Focus。Focus 会提高局部对比度。选择 Deep 可查看保真重建，参考图可用时建议逐点核对。':'右侧默认展示实拍细节增强。它会提高局部对比，可能放大噪声。核对细节时请选择新版自适应并与参考真值比较。';
+  hint.textContent=calibrated?'切换 Calibrated 和 Inspect 观察细节。实拍保留原始温度范围。公开数据的参考图可用于核对亮点或条纹。':spatial?'实拍默认对比应用滤波下的 PFT TV 与 Inspect。查看第五轮留出图时，可选择 Precision 和参考真值。小目标可能误拆，请回看原始输入。':refined?'电路板引脚可比较 Focus 和 Board，微小热点可选 Fine。核实热点时，请查看原始输入和 Resolve。拖影图可手动选择 Motion，带参考图的场景可直接核对真值。':deep?'实拍默认对比上一轮细节增强和 Focus。Focus 会提高局部对比度。选择 Deep 可查看保真重建，参考图可用时建议逐点核对。':'右侧默认展示实拍细节增强。它会提高局部对比，可能放大噪声。核对细节时请选择新版自适应并与参考真值比较。';
   document.querySelector('header').before(hint);
 }
 setup();split();

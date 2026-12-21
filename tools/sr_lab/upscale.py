@@ -62,6 +62,7 @@ def main():
     modes.add_argument(
         "--mode",
         choices=(
+            "calibrated",
             "precision",
             "inspect",
             "resolve",
@@ -90,7 +91,11 @@ def main():
     x = (t - t.min()) / max(float(np.ptp(t)), 1.0e-6)
     torch.backends.cudnn.allow_tf32 = False
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    if not args.denoise and args.mode in ("precision", "inspect"):
+    if not args.denoise and args.mode == "calibrated":
+        from calibrated_sr import CalibratedSR
+
+        y = CalibratedSR(device)(x)
+    elif not args.denoise and args.mode in ("precision", "inspect"):
         from spatial_sr import SpatialSR
 
         y = SpatialSR(device)(x, args.mode)

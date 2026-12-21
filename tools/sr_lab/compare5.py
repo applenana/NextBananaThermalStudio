@@ -54,8 +54,13 @@ def cases():
             load(d, "input"),
             None if name.startswith("native_") else load(d, "ref"),
         )
-    rng = np.random.default_rng(61873)
-    for name, x, ref in holdout(OUT, 81957):
+    yield from validation(OUT, 61873, 81957)
+    yield from patterns()
+
+
+def validation(root, stripe_seed, scene_seed):
+    rng = np.random.default_rng(stripe_seed)
+    for name, x, ref in holdout(root, scene_seed):
         yield "new" + name, x, ref
         if name.startswith("noisy_"):
             rows = rng.normal(0, rng.uniform(0.003, 0.010), (90, 1))
@@ -65,7 +70,6 @@ def cases():
                 (x + rows + cols).clip(0, 1).astype("f"),
                 ref,
             )
-    yield from patterns()
 
 
 def run():
@@ -80,11 +84,15 @@ def run():
         "precision": new,
         "inspect": lambda x: new(x, "inspect"),
     }
+    compare(OUT, cases(), methods, 128)
+
+
+def compare(root, inputs, methods, count):
     times = {k: [] for k in methods}
     names = []
-    for i, (name, x, ref) in enumerate(cases()):
+    for i, (name, x, ref) in enumerate(inputs):
         names.append(name)
-        d = OUT / name
+        d = root / name
         d.mkdir(parents=True, exist_ok=True)
         np.save(d / "input", x)
         if ref is not None:
@@ -110,8 +118,8 @@ def run():
         raise ValueError("Repeated case")
     for key, t in times.items():
         print(key, "p50/p95", np.round(np.percentile(t[5:], [50, 95]), 3))
-    (OUT / "cases.txt").write_text("".join(n + "\n" for n in names), encoding="utf8")
-    paired(OUT, 128, "new", methods)
+    (root / "cases.txt").write_text("".join(n + "\n" for n in names), encoding="utf8")
+    paired(root, count, "new", methods)
 
 
 if __name__ == "__main__":

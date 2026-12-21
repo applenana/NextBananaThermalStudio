@@ -1,8 +1,8 @@
 # 单帧热成像 3× 超分实测
 
-最新的[第五轮对照](SPATIAL_SR.md)建议先用 `--mode inspect` 看实拍细节与近距离热点。条纹明显的画面可用 `--mode precision`。普通场景保真仍优先试 Resolve。
+建议先用[第五轮 Inspect](SPATIAL_SR.md) 看实拍细节与近距离热点。明显行列条纹或重视目标灰度时可用[第六轮 Calibrated](CALIBRATED_SR.md)。普通场景保真保留 Resolve。
 
-独立命令行工具默认使用 [Resolve 保真融合模型](REFINED_SR.md)。看电路板引脚可选 `--mode board`，近距离冷热小目标用 `--mode fine`。需要更快的推理或处理拖影时，仍可选[第三轮 Deep、Focus、Motion](DEEP_SR.md)。[第二轮模型](REAL_SR.md)可用 `--mode auto` 和 `--mode crisp`，下文保留首轮对照。
+独立命令行工具默认使用 [Resolve 保真融合模型](REFINED_SR.md)。看电路板引脚可选 `--mode board`，高噪声下的细弱断线可对照 `--mode fine`。需要更快的推理或处理拖影时，仍可选[第三轮 Deep、Focus、Motion](DEEP_SR.md)。[第二轮模型](REAL_SR.md)可用 `--mode auto` 和 `--mode crisp`，下文保留首轮对照。
 
 首轮推荐 **细节 CNN 加回投**（`projected`）。它在实拍小亮点和暗部噪声间的取舍较好，也适合低延迟显示。已有模型中优先试 PFT L1，尤其是输入干净、在意结构相似度的照片。高噪声时可试降噪 CNN（`local`），代价是低对比纹理容易被抹平。此目录是独立实验，应用的默认模型与测温、报警、录像均未改动。
 

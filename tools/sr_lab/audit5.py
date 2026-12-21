@@ -6,8 +6,10 @@ import numpy as np
 from frames5 import OUT
 
 
-def summarize(group, rng):
-    with (OUT / (group + ".csv")).open(newline="") as f:
+def summarize(
+    group, rng, root=OUT, comparisons=(("resolve", "precision"), ("fine", "inspect"))
+):
+    with (root / (group + ".csv")).open(newline="") as f:
         rows = list(csv.DictReader(f))
     paired = group == "paired"
     keys = (
@@ -15,7 +17,7 @@ def summarize(group, rng):
         if paired
         else ("psnr", "ssim", "gradient_rmse")
     )
-    for old, new in (("resolve", "precision"), ("fine", "inspect")):
+    for old, new in comparisons:
 
         def by_model(model):
             return {
@@ -49,12 +51,14 @@ def summarize(group, rng):
         )
 
 
-def main():
+def main(root=OUT, **kwargs):
     rng = np.random.default_rng(5610)
-    cases = (OUT / "cases.txt").read_text().splitlines()
+    cases = (root / "cases.txt").read_text().splitlines()
     groups = sorted({n.split("_")[0] for n in cases} - {"native"})
-    results = [r for g in [*groups, "paired"] for r in summarize(g, rng)]
-    with (OUT / "summary.csv").open("w", newline="") as f:
+    results = [
+        r for g in [*groups, "paired"] for r in summarize(g, rng, root, **kwargs)
+    ]
+    with (root / "summary.csv").open("w", newline="") as f:
         writer = csv.DictWriter(
             f, fieldnames=list(dict.fromkeys(k for r in results for k in r))
         )
