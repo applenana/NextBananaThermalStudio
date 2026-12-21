@@ -1,5 +1,21 @@
 # 单帧热成像 3× 超分实测
 
+## 六轮训练拼图
+
+在仓库根目录使用已安装 NumPy、OpenCV 和 PyTorch 的 Python。先按[第六轮复现说明](CALIBRATED_SR.md#原理与复现)准备 `build/sr6/holdout` 和 `manifest.json`，并运行 `compare6.py` 保存浮点输入和参考图。
+
+```powershell
+python tools/sr_lab/atlas.py
+# 如有旧版 PFT TV 权重、对应清单及 einops，可将基线从双三次插值换成旧模型
+python tools/sr_lab/atlas.py --pft build/thermal-models/weights
+```
+
+打开 `build/sr-atlas/index.html`，可在训练轮次、同图对照、局部放大和滑动比较之间切换，保存当前视图为 PNG。按训练轮次查看时，可固定一个场景。完整分数见同目录 `metrics.csv`。
+
+六景均为 M3FD 红外验证集中心 360×270 区域。前四景使用模拟光学模糊、面积降采样与噪声，后两景另加行列条纹。拼图逐行标明样本编号。所有模型使用同一行的 120×90 原始浮点输入，PFT TV 也不加应用双边滤波。计分沿用 `report.py` 的 3 像素裁边和 SSIM 窗口。展示用统一灰度，低分辨率格按最近邻显示。各轮列出的代表模型按功能选择，未按单图最高分筛选。六个示例不能用于推断总体排名。
+
+## 模式选择
+
 建议先用[第五轮 Inspect](SPATIAL_SR.md) 看实拍细节与近距离热点。明显行列条纹或重视目标灰度时可用[第六轮 Calibrated](CALIBRATED_SR.md)。普通场景保真保留 Resolve。
 
 独立命令行工具默认使用 [Resolve 保真融合模型](REFINED_SR.md)。看电路板引脚可选 `--mode board`，高噪声下的细弱断线可对照 `--mode fine`。需要更快的推理或处理拖影时，仍可选[第三轮 Deep、Focus、Motion](DEEP_SR.md)。[第二轮模型](REAL_SR.md)可用 `--mode auto` 和 `--mode crisp`，下文保留首轮对照。

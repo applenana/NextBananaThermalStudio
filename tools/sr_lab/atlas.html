@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>热成像超分 · 六轮训练对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#090d11;color:#e8edf1;font:15px/1.5 "Microsoft YaHei",sans-serif}
+header,nav,.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{position:sticky;top:0;z-index:1;background:#10171e;padding:14px 2%;border-bottom:1px solid #33404a;justify-content:space-between}
+button,select{cursor:pointer;font:inherit;border:1px solid #394651;border-radius:6px;background:#17222c;color:inherit;padding:7px 12px}
+button:hover,select:hover{border-color:#ffad69}
+button[aria-pressed=true]{background:#ffad69;color:#181008;border-color:#ffad69}
+main{margin:18px auto;width:96%;max-width:1900px}
+canvas{display:block;width:100%;height:auto}#board{cursor:zoom-in}
+[hidden]{display:none!important}
+.tools{margin:16px 0}
+input{width:100%;accent-color:#ffa564;margin:12px 0}
+#split{position:relative;max-width:1080px;margin:auto;touch-action:none}
+#split canvas{cursor:ew-resize}
+small{color:#b9c4cc;font-size:14px}
+a{color:#ffad69}
+</style>
+<header><nav>
+<button data-view="rounds">按训练轮次</button><button data-view="scenes">六代同图</button>
+<button data-view="detail">局部放大</button><button data-view="compare">自由对比</button>
+</nav><select id="fixed" aria-label="训练对照场景"><option value="">每轮不同场景</option></select><button id="save">保存当前拼图 PNG</button></header>
+<main>
+<canvas id="board" aria-label="热成像六轮训练对照表"></canvas>
+<section id="split" hidden>
+<div class="tools">
+<select id="scene" aria-label="场景"></select>
+左侧 <select id="left" aria-label="左侧模型"></select>
+右侧 <select id="right" aria-label="右侧模型"></select>
+<button id="swap">交换</button>
+</div>
+<canvas id="pair" width="1080" height="810"></canvas>
+<input id="pos" type="range" min="0" max="1080" value="540" aria-label="对比分界">
+<div id="scores"></div>
+</section>
+<p><small>点击拼图内任意一格，拖动分界线比较模型。所有数据均可离线查看。外部热像取自
+<a href="https://huggingface.co/datasets/WhaleSea00/M3FD_Yolo/tree/0ab911c13561c4b87c9fa06661736a42c7622f32/M3FD_IR_YOLO/val/images">M3FD 红外验证集</a>，仅供评测。</small></p>
+</main>
+<script>
+'use strict';
+const rows=/*DATA*/[];
+const $=id=>document.getElementById(id);
+const board=$('board'), ctx=board.getContext('2d'), pair=$('pair');
+const labels={ref:'原图',input:'模糊加噪',Live:'Calibrated 实时',Calibrated:'Calibrated 精细'};
+const baseline=rows[0].pixels['PFT TV']?'PFT TV':'Bicubic';
+const lineup=[baseline,'Projected','Auto','Deep','Resolve','Inspect','Calibrated'];
+const branches=['Detail','Texture','Focus','Fine','Precision','Live'];
+const themes=['细节卷积与回投','自适应去噪','深层多分支重建','多模型融合','局部细节与条纹校正','噪声判别与残差修正'];
+const scenes=['拱窗与屋顶','夜间行人','树干与细枝','沿街建筑','隧道灯带','高楼与电线'];
+// Upper left of each 120 x 90 inspection area, aligned to the LR sampling grid.
+const crops=[[183,117],[81,114],[138,27],[240,60],[45,105],[99,75]];
+const gen=['旧版','第一轮','第二轮','第三轮','第四轮','第五轮','第六轮'];
+if(baseline==='Bicubic')gen[0]='插值';
+const titles={rounds:'热成像超分的六轮优化',scenes:'同一幅热像，六代模型',detail:'局部细节放大对照'};
+const bg='#10161d',white='#f3f6f7',muted='#b0c0ce',orange='#ffad69',mint='#81ddd2',rule='#35424f';
+const pad=48, tile=360, gap=16, pitch=tile+gap, topY=207, rowH=384;
+let view='rounds', hit=[];
+const rasterCache=new Map();
+function raster(i,k) {
+  const key=i+'/'+k;
+  if(rasterCache.has(key))return rasterCache.get(key);
+  const s=document.createElement('canvas');
+  s.width=k==='input'?120:360;s.height=k==='input'?90:270;
+  const g=s.getContext('2d'),buf=g.createImageData(s.width,s.height);
+  const b=atob(rows[i].pixels[k]);
+  if(b.length!==buf.data.length/4)throw new Error(key);
+  for(let j=0;j<b.length;j++){
+    const v=b.charCodeAt(j),p=j*4;
+    buf.data[p]=buf.data[p+1]=buf.data[p+2]=v;
+    buf.data[p+3]=255;
+  }
+  g.putImageData(buf,0,0);
+  rasterCache.set(key,s);
+  return s;
+}
+function rect(x,y,w,h,c) {ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
+function text(str,x,y,size,color=white,bold=false,right=false) {
+  ctx.font=(bold?'bold ':'')+size+'px Arial,"Microsoft YaHei",sans-serif';
+  ctx.textAlign=right?'right':'left';ctx.fillStyle=color;ctx.fillText(str,x,y);
+}
+function stats(i,k){
+  const s=rows[i].scores[k];
+  return s?s[0].toFixed(2)+' dB   /   '+s[1].toFixed(4):'';
+}
+function modelRow(i){
+  return ['ref','input',...(view==='rounds'?[lineup[i],branches[i],lineup[i+1]]:lineup)];
+}
+function draw(){
+  const rounds=view==='rounds', zoom=view==='detail';
+  const count=modelRow(0).length;
+  board.width=2*pad+count*pitch-gap;
+  board.height=topY+6*rowH+94;
+  const end=board.width-pad;
+  hit=[];
+  ctx.imageSmoothingEnabled=false;
+  rect(0,0,board.width,board.height,bg);
+  rect(pad,34,36,6,orange);
+  text('THERMAL SR     /     M3FD',pad+51,45,19,orange,true);
+  text('3× SR     /     '+(rounds?'TRAINING':zoom?'DETAIL':'COMPARISON'),end,45,19,muted,true,true);
+  text(titles[view],pad,111,49,white,true);
+  text(zoom?'同一位置截取 120 × 90 像素，等比放大 3 倍。数值按全图计算。':
+    '原图取自 M3FD 红外留出集。先模糊、降采样，再加噪。每行所有模型读取同一份 120 × 90 输入。',pad,154,23,muted);
+  text('PSNR  (dB)    /    SSIM',end,113,24,white,true,true);
+  text('数值越高，重建越接近原图',end,154,21,muted,false,true);
+  rect(pad,182,end-pad,2,rule);
+  const columns=rounds?['外部原图','模型输入','上一轮 / 基线','本轮对照','本轮代表']:
+    ['外部原图','模型输入',...gen.map((g,j)=>g+'  ·  '+lineup[j])];
+  for(let j=0;j<count;j++){
+    const x=pad+j*pitch;
+    text(columns[j],x,topY+9,23,j===count-1?orange:j===1?mint:white,true);
+    if(j<2)text(zoom?(j?'40 × 30':'120 × 90'):(j?'120 × 90':'360 × 270'),x+119,topY+9,19,muted);
+  }
+  for(let r=0;r<6;r++){
+    const i=rounds&&$('fixed').value!=='' ? +$('fixed').value : r;
+    const y=topY+rowH*r+68;
+    const name=rows[i].id.split('_')[1];
+    const extra=rows[i].id.startsWith('stripes')?'模糊 + 噪声 + 行列条纹':'模糊 + 噪声';
+    rect(pad,y-34,end-pad,1,rule);
+    text('0'+(r+1),pad,y,24,orange,true);
+    text(rounds?themes[r]:scenes[i],pad+54,y,25,white,true);
+    text((rounds?scenes[i]+'     /     ':'')+'M3FD  '+name+'     ·     '+extra,end,y,20,muted,false,true);
+    modelRow(r).forEach((k,j)=>{
+      const x=pad+j*pitch, yy=y+16;
+      const img=raster(i,k);
+      if(zoom){
+        const [l,t]=crops[i],d=k==='input'?3:1;
+        ctx.drawImage(img,l/d,t/d,120/d,90/d,x,yy,tile,270);
+      }else ctx.drawImage(img,x,yy,tile,270);
+      hit.push({x,y:yy,i,k});
+      if(j<2){
+        text(j?(zoom?'低分辨率局部':'原始输入像素'):(zoom?'原图局部':'参考原图'),x,yy+300,20,j?mint:muted,true);
+        text(j?(zoom?'40 × 30':'最近邻显示'):(zoom?'120 × 90':'原始灰度'),x+tile,yy+300,18,muted,false,true);
+      }else{
+        const col=j===count-1?orange:white;
+        text(k,x,yy+300,21,col,true);
+        text(stats(i,k),x+tile,yy+300,19,muted,false,true);
+      }
+    });
+  }
+  const fy=board.height-64;
+  rect(pad,fy-6,end-pad,2,rule);
+  text(rounds?'第六轮的 Live 与 Calibrated 使用同一组权重，实时版减少了翻转推理。':
+       '灰度范围统一为 0–255。分数取自原始浮点结果，裁去 3 像素边缘。',pad,fy+36,21,muted);
+  text('所选示例仅供逐图观察，不代表整套数据的排名。',end,fy+36,20,muted,false,true);
+}
+const scene=$('scene'), left=$('left'), right=$('right'), pos=$('pos');
+scenes.forEach((s,i)=>scene.add(new Option(s+' · '+rows[i].id.split('_')[1],String(i))));
+scenes.forEach((s,i)=>$('fixed').add(new Option('固定场景 · '+s,String(i))));
+$('fixed').onchange=draw;
+for (const select of [left,right])for(const k of Object.keys(rows[0].pixels))
+  select.add(new Option(labels[k]||k,k));
+left.value=baseline; right.value='Calibrated';
+function compare(){
+  const g=pair.getContext('2d'),i=+scene.value, p=+pos.value;
+  g.imageSmoothingEnabled=false;
+  g.drawImage(raster(i,left.value),0,0,1080,810);
+  g.save();g.beginPath();g.rect(p,0,1080-p,810);g.clip();
+  g.drawImage(raster(i,right.value),0,0,1080,810);g.restore();
+  if(p>0&&p<1080){g.fillStyle=orange;g.fillRect(p-1,0,2,810);}
+  $('scores').textContent=[left.value,right.value].map(k=>(labels[k]||k)+'  '+stats(i,k)).join('   ↔   ');
+}
+function show(mode){
+  view=mode;
+  const single=view==='compare';
+  $('fixed').hidden=view!=='rounds';
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===view));
+  $('split').hidden=!single;board.hidden=single;
+  $('save').textContent=single?'保存分屏 PNG':'保存当前拼图 PNG';
+  if(single) compare();else draw();
+}
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>{show(b.dataset.view);scrollTo(0,0)};
+board.onclick=e=>{
+  const x=e.offsetX*board.width/board.clientWidth,y=e.offsetY*board.height/board.clientHeight;
+  const a=hit.find(t=>x>=t.x&&x<t.x+tile&&y>=t.y&&y<t.y+270);
+  if(!a)return;
+  scene.value=String(a.i);left.value=a.k==='ref'?'ref':'input';
+  right.value=['ref','input'].includes(a.k)?'Calibrated':a.k;
+  show('compare');scrollTo(0,0);
+};
+for(const control of [scene,left,right,pos])control.oninput=compare;
+$('swap').onclick=()=>{[left.value,right.value]=[right.value,left.value];compare()};
+function move(e){pos.value=String(e.offsetX*1080/pair.clientWidth);compare()}
+pair.onpointerdown=e=>{pair.setPointerCapture(e.pointerId);move(e)};
+pair.onpointermove=e=>{if(pair.hasPointerCapture(e.pointerId))move(e)};
+$('save').onclick=()=>{
+  (view==='compare'?pair:board).toBlob(blob=>{
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+    a.download='thermal-'+view+'.png';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  });
+};
+const initial=location.hash.slice(1);
+show(['rounds','detail','scenes','compare'].includes(initial)?initial:'rounds');
+</script>
+</html>
