@@ -1,0 +1,10 @@
+{
+  "pft_l1": {
+    "sha256": "05fad60547a01a86a87aacc85a13a5cbf9e8712579b822853f77a6959762136b",
+    "file": "pft_l1.pth"
+  },
+  "pft_tv": {
+    "sha256": "c7c09d79f6dd46c82389999bb3f8b828470f4b3267aabd3181d0f5c6e0a4c5d8",
+    "file": "pft_tv.pth"
+  }
+}

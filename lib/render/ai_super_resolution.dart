@@ -81,7 +81,7 @@ class PhotoRenderInput {
     this.min,
     this.max,
     this.aiScale = 3,
-    this.aiModel = PhotoAiModel.pftTv,
+    this.aiModel = PhotoAiModel.calibrated,
     this.backend = MobileAiBackend.cpu,
   });
 
@@ -133,9 +133,15 @@ class PhotoRenderInput {
       thermalFrame: temperatures,
       srcW: width,
       srcH: height,
-      params: params.copyWith(upsampleScale: 1, fusion: const FusionParams()),
-      minOverride: measured.tMin,
-      maxOverride: measured.tMax,
+      params: params.copyWith(
+        upsampleScale: 1,
+        fusion: const FusionParams(),
+        // The Windows networks estimate noise from native unfiltered samples.
+        bilateralEnabled:
+            aiModel == PhotoAiModel.mobile3x && params.bilateralEnabled,
+      ),
+      minOverride: aiModel == PhotoAiModel.mobile3x ? measured.tMin : null,
+      maxOverride: aiModel == PhotoAiModel.mobile3x ? measured.tMax : null,
     );
     return (measured, source);
   }
@@ -169,7 +175,7 @@ class PhotoRenderInput {
       ),
     );
     final result = await Isolate.run(
-      _AiColorTask(this, measured, enhanced).run,
+      _AiColorTask(this, measured, enhanced, source.tMin, source.tMax).run,
     );
     colorClock.stop();
     onProgress?.call(
@@ -193,13 +199,32 @@ class _AiColorTask {
   final PhotoRenderInput input;
   final RenderedFrame measured;
   final Float32List enhanced;
-  const _AiColorTask(this.input, this.measured, this.enhanced);
-  RenderedFrame run() => applyAiDisplay(
-    measured,
-    enhanced,
-    input.params,
-    visibleRgb: input.visibleRgb,
-    visibleW: input.visibleW,
-    visibleH: input.visibleH,
+  final double low, high;
+  const _AiColorTask(
+    this.input,
+    this.measured,
+    this.enhanced,
+    this.low,
+    this.high,
   );
+  RenderedFrame run() {
+    // Restore the display window only after SR, including manual clipping.
+    if (low != measured.tMin || high != measured.tMax) {
+      final span = measured.tMax - measured.tMin;
+      final divisor = span.abs() < 1e-6 ? 1.0 : span;
+      for (int i = 0; i < enhanced.length; i++) {
+        enhanced[i] =
+            ((low - measured.tMin + enhanced[i] * (high - low)) / divisor)
+                .clamp(0.0, 1.0);
+      }
+    }
+    return applyAiDisplay(
+      measured,
+      enhanced,
+      input.params,
+      visibleRgb: input.visibleRgb,
+      visibleW: input.visibleW,
+      visibleH: input.visibleH,
+    );
+  }
 }

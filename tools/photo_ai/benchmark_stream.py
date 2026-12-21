@@ -26,7 +26,7 @@ def main():
     values = np.loadtxt(args.sample, delimiter=',', skiprows=1, usecols=2).astype(np.float32).reshape(90, 120)
     source = (values - values.min()) / (values.max() - values.min())
     for _ in range(3):
-        engine.infer('pft_tv', source)
+        engine.infer('calibrated_live', source)
     duration = []
     outputs = []
     for frame in range(args.frames):
@@ -34,10 +34,10 @@ def main():
         current = np.roll(source, frame % 4, axis=1).copy()
         events = []
         start = time.perf_counter()
-        output, metadata = engine.infer('pft_tv', current, events.append)
+        output, metadata = engine.infer('calibrated_live', current, events.append)
         duration.append((time.perf_counter() - start) * 1000)
-        counts = [event['completed'] for event in events if event['stage'] == 'blocks']
-        assert counts == list(range(6)), counts
+        counts = [event['completed'] for event in events if event['stage'] == 'inference']
+        assert counts == [0, 1], counts
         outputs.append(output)
     args.output.mkdir(parents=True, exist_ok=True)
     np.save(args.output / 'outputs.npy', np.stack(outputs))

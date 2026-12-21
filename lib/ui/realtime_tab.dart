@@ -1999,7 +1999,7 @@ class _RealtimeAiSwitchState extends State<_RealtimeAiSwitch> {
   @override
   void initState() {
     super.initState();
-    _modelAvailable = PhotoAiRuntime.available(PhotoAiModel.platformDefault);
+    _modelAvailable = PhotoAiRuntime.available(PhotoAiModel.realtimeDefault);
     if (Platform.isWindows) _cuda = PhotoAiRuntime.shared.checkCuda();
     PhotoAiRuntime.revision.addListener(_refreshRuntime);
   }
@@ -2007,7 +2007,7 @@ class _RealtimeAiSwitchState extends State<_RealtimeAiSwitch> {
   void _refreshRuntime() {
     if (!mounted) return;
     setState(() {
-      _modelAvailable = PhotoAiRuntime.available(PhotoAiModel.platformDefault);
+      _modelAvailable = PhotoAiRuntime.available(PhotoAiModel.realtimeDefault);
       if (Platform.isWindows) _cuda = PhotoAiRuntime.shared.checkCuda();
     });
   }
@@ -2084,12 +2084,12 @@ class _RealtimeAiSwitchState extends State<_RealtimeAiSwitch> {
     }
     return Tooltip(
       message: _modelAvailable
-          ? '${PhotoAiModel.platformDefault.label} 实时 3× 超分；温度测量仍使用原始帧'
+          ? '${app.realtimeAiModel.label} 实时 3× 超分；温度测量仍使用原始帧'
                 '${timings == null ? "" : "\n上帧预处理 ${timings.prepareMs} ms · 推理 ${timings.modelInferenceMs} ms · 着色 ${timings.colorMs} ms"}'
                 '${timings?.fallback == null ? "" : "\nCPU 回退原因：${timings!.fallback}"}'
           : Platform.isAndroid
           ? '移动超分仅支持 64 位 ARM 设备'
-          : '需要独立安装 Thermal-PFT AI 运行包，点击“安装 AI 运行包”即可检查并下载。',
+          : '需要安装新版热像 AI 运行包，点击“安装 AI 运行包”即可检查并下载。',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -2101,12 +2101,7 @@ class _RealtimeAiSwitchState extends State<_RealtimeAiSwitch> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    Platform.isAndroid
-                        ? 'AI 实时超分 · 轻量 3×'
-                        : 'AI 实时超分 · PFT TV 3×',
-                    style: const TextStyle(fontSize: 12),
-                  ),
+                  const Text('AI 实时超分 3×', style: TextStyle(fontSize: 12)),
                   Transform.scale(
                     scale: 0.85,
                     child: Switch(
@@ -2118,7 +2113,29 @@ class _RealtimeAiSwitchState extends State<_RealtimeAiSwitch> {
                   ),
                 ],
               ),
-              if (!_modelAvailable) const AiRuntimeInstallButton(),
+              if (_modelAvailable)
+                Tooltip(
+                  message: app.realtimeAiModel.description,
+                  child: DropdownButton<PhotoAiModel>(
+                    isDense: true,
+                    value: app.realtimeAiModel,
+                    items: [
+                      for (final model in PhotoAiModel.windowsModels)
+                        DropdownMenuItem(
+                          value: model,
+                          child: Text(
+                            model.label,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                    ],
+                    onChanged: (model) {
+                      if (model != null) app.setRealtimeAiModel(model);
+                    },
+                  ),
+                )
+              else
+                const AiRuntimeInstallButton(),
               interpolation,
               if (Platform.isWindows)
                 FutureBuilder<PhotoAiCudaCapability>(
@@ -2138,7 +2155,7 @@ class _RealtimeAiSwitchState extends State<_RealtimeAiSwitch> {
                           ? capability.detail
                           : !connected
                           ? 'CUDA 已就绪，请连接设备'
-                          : '${capability.detail}\n开启 PFT TV 3×；普通插值 2× 双三次\n双边滤波：空间 0.79 / 亮度 0.50\n温度卡尔曼开启，像素卡尔曼关闭',
+                          : '${capability.detail}\n开启 Calibrated 实时 3×；普通插值 2× 双三次\n关闭双边滤波\n温度卡尔曼开启，像素卡尔曼关闭',
                       child: OutlinedButton.icon(
                         onPressed: ready && connected
                             ? app.applyRealtimeAiPreset

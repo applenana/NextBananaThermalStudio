@@ -53,21 +53,21 @@ void main() {
         },
       );
       final photo = input(0);
-      ai.setModel(PhotoAiModel.pftL1);
+      ai.setModel(PhotoAiModel.inspect);
       ai.preview(photo);
       await Future<void>.delayed(const Duration(milliseconds: 220));
       callbacks[0](
         const PhotoAiProgress('blocks', completed: 1, total: 5, device: 'cuda'),
       );
       expect(ai.progress!.fraction, 0.2);
-      ai.setModel(PhotoAiModel.pftTv);
+      ai.setModel(PhotoAiModel.calibrated);
       ai.preview(photo);
       callbacks[0](const PhotoAiProgress('blocks', completed: 5, total: 5));
       expect(ai.progress!.stage, 'queued');
       jobs[0].complete(photo.render(scale: 3));
       await Future<void>.delayed(Duration.zero);
       callbacks[1](const PhotoAiProgress('blocks', completed: 2, total: 5));
-      final export = ai.export(photo, model: PhotoAiModel.pftTv, scale: 3);
+      final export = ai.export(photo, model: PhotoAiModel.calibrated, scale: 3);
       final failure = expectLater(export, throwsStateError);
       callbacks[2](const PhotoAiProgress('loading', device: 'cuda'));
       callbacks[1](const PhotoAiProgress('blocks', completed: 3, total: 5));
@@ -97,26 +97,26 @@ void main() {
         },
       );
       final photo = input(0);
-      ai.setModel(PhotoAiModel.pftL1);
+      ai.setModel(PhotoAiModel.inspect);
       expect(ai.scale, 3);
       expect(() => ai.setScale(4), throwsArgumentError);
       expect(ai.preview(photo).width, 15);
       await Future<void>.delayed(const Duration(milliseconds: 220));
-      ai.setModel(PhotoAiModel.pftTv);
+      ai.setModel(PhotoAiModel.calibrated);
       ai.preview(photo);
       final stale = photo.render(scale: 3);
       jobs[0].complete(stale);
       await Future<void>.delayed(Duration.zero);
-      expect(selected, [PhotoAiModel.pftL1, PhotoAiModel.pftTv]);
+      expect(selected, [PhotoAiModel.inspect, PhotoAiModel.calibrated]);
       expect(identical(ai.preview(photo), stale), isFalse);
       final current = photo.render(scale: 3);
       jobs[1].complete(current);
       await Future<void>.delayed(Duration.zero);
       expect(identical(ai.preview(photo), current), isTrue);
-      final exporting = ai.export(photo, scale: 3, model: PhotoAiModel.pftL1);
-      ai.setModel(PhotoAiModel.pftTv);
+      final exporting = ai.export(photo, scale: 3, model: PhotoAiModel.inspect);
+      ai.setModel(PhotoAiModel.calibrated);
       expect(ai.scale, 3);
-      expect(selected.last, PhotoAiModel.pftL1);
+      expect(selected.last, PhotoAiModel.inspect);
       jobs[2].complete(photo.render(scale: 3));
       expect((await exporting).width, 15);
       ai.dispose();
@@ -151,17 +151,18 @@ void main() {
     );
   });
 
-  test('Thermal-PFT supports native 3x only and enforces output bounds', () {
+  test('Thermal SR supports native 3x only and enforces output bounds', () {
     expect(PhotoAiModel.windowsModels, [
-      PhotoAiModel.pftL1,
-      PhotoAiModel.pftTv,
+      PhotoAiModel.calibratedLive,
+      PhotoAiModel.calibrated,
+      PhotoAiModel.inspect,
     ]);
     expect(PhotoAiModel.mobile3x.supports(120, 90, 3), isTrue);
     expect(PhotoAiModel.mobile3x.supports(90, 120, 3), isFalse);
-    expect(PhotoAiModel.pftTv.scales, [3]);
-    expect(PhotoAiModel.pftTv.supports(120, 90, 3), isTrue);
-    expect(PhotoAiModel.pftTv.supports(120, 90, 2), isFalse);
-    expect(PhotoAiModel.pftTv.supports(400, 400, 3), isFalse);
+    expect(PhotoAiModel.calibrated.scales, [3]);
+    expect(PhotoAiModel.calibrated.supports(120, 90, 3), isTrue);
+    expect(PhotoAiModel.calibrated.supports(120, 90, 2), isFalse);
+    expect(PhotoAiModel.calibrated.supports(400, 400, 3), isFalse);
     final oversized = PhotoRenderInput(
       temperatures: Float32List(400 * 192),
       width: 400,

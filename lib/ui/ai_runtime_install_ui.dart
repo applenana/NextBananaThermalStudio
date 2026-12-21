@@ -2,12 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../render/ai_runtime_install.dart';
-import '../render/photo_ai_model.dart';
 import '../render/photo_ai_runtime.dart';
 
 const _dismissKey = 'ai_runtime_do_not_prompt';
 bool _dialogOpen = false;
-bool get _ready => PhotoAiModel.windowsModels.every(PhotoAiRuntime.available);
+bool get _ready => PhotoAiRuntime.installed;
 
 Future<void> offerAiRuntimeOnStartup(BuildContext context) async {
   if (!AiRuntimeInstaller.supported ||
@@ -103,7 +102,7 @@ class _InstallDialogState extends State<_InstallDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      '下载安装后，可在照片和实时画面中使用 Thermal-PFT 3× 超分。仅增强显示，温度测量仍使用原始数据。',
+                      '下载安装后，可在照片和实时画面中使用 Calibrated 和 Inspect 3× 超分。仅增强显示，温度测量仍使用原始数据。',
                     ),
                     const SizedBox(height: 12),
                     if (environment != null) ...[

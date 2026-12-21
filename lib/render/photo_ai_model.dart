@@ -1,15 +1,18 @@
 import 'dart:io';
 
 enum PhotoAiModel {
-  pftL1('pft_l1', 'Thermal-PFT · L1', [3]),
-  pftTv('pft_tv', 'Thermal-PFT · TV', [3]),
+  calibratedLive('calibrated_live', 'Calibrated · 实时', [3]),
+  calibrated('calibrated', 'Calibrated · 精细', [3]),
+  inspect('inspect', 'Inspect · 细节', [3]),
   mobile3x('tiny3x', '移动轻量模型', [3]);
 
-  static const windowsModels = [pftL1, pftTv];
+  static const windowsModels = [calibratedLive, calibrated, inspect];
   static List<PhotoAiModel> get platformModels =>
       Platform.isAndroid ? const [mobile3x] : windowsModels;
   static PhotoAiModel get platformDefault =>
-      Platform.isAndroid ? mobile3x : pftTv;
+      Platform.isAndroid ? mobile3x : calibrated;
+  static PhotoAiModel get realtimeDefault =>
+      Platform.isAndroid ? mobile3x : calibratedLive;
 
   final String id, label;
   final List<int> scales;
@@ -17,8 +20,9 @@ enum PhotoAiModel {
   String get inputLimit => this == mobile3x ? '输入须为 120×90' : '输出每边最多 1024';
   String get description => switch (this) {
     mobile3x => '内置轻量模型，适用于 120×90 热像。',
-    pftL1 => '热像微调的原生 3×，使用 L1 权重。',
-    pftTv => '热像微调的原生 3×，使用跨通道监督和 TV 损失权重。',
+    calibratedLive => '保留噪声识别和细节修正，减少翻转推理以提高帧率。',
+    calibrated => '多方向推理后取平均，适合静态热像和精细观察。',
+    inspect => '增强小目标和局部纹理，可能同时放大噪声。',
   };
 
   bool supports(int width, int height, int scale) =>

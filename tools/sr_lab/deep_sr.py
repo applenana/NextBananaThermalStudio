@@ -1,6 +1,5 @@
 """Display-only 3x thermal SR. Select a clean or noisy expert from the input."""
 
-import cv2
 import numpy as np
 import torch
 from thermal_sr import Degradation, ThermalSR
@@ -17,6 +16,8 @@ def strength(blur, noise, spread):
 
 
 def contrast(out, noise):
+    import cv2
+
     # Restrict local contrast enhancement to the display branch.
     fine = cv2.GaussianBlur(out, (0, 0), 1.6)
     coarse = cv2.GaussianBlur(out, (0, 0), 4.8)

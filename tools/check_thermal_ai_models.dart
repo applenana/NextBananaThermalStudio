@@ -31,7 +31,7 @@ void main() {
         Platform.environment['THERMAL_AI_RESULTS'] ??
             'build/thermal-ai-comparison',
       ).create(recursive: true);
-      final models = PhotoAiModel.values;
+      final models = PhotoAiModel.windowsModels;
       final canvas = img.Image(width: 960, height: models.length * 390);
       final records = <Map<String, Object>>[];
       addTearDown(() => PhotoAiRuntime.shared.close());

@@ -7,8 +7,10 @@ import argparse
 import hashlib
 import json
 import re
-from pathlib import Path
 import zipfile
+from pathlib import Path
+
+from runtime_files import HERE, MODULES, RUNTIME_ID, WORKER_FILES, validate
 
 MANIFEST = 'photo-ai-windows-x64.json'
 PART_PREFIX = 'photo-ai-windows-x64.zip.'
@@ -48,8 +50,8 @@ class SplitWriter:
     def close_part(self):
         if self.stream:
             self.stream.close()
-            self.parts.append(dict(name=self.name, size=self.size,
-                                   sha256=self.digest.hexdigest()))
+            self.parts.append({'name': self.name, 'size': self.size,
+                                   'sha256': self.digest.hexdigest()})
             self.stream = None
 
 
@@ -59,11 +61,14 @@ def package(source, output, tag, part_size=1024**3):
         raise ValueError('Expected a numeric release tag')
     if not 0 < part_size <= 1024**3:
         raise ValueError('Parts must be <= 1 GiB')
-    required = ['python/python.exe', 'worker.py', 'engine.py', 'check_runtime.py',
-                'weights/manifest.json', 'weights/pft_tv.pth', 'weights/pft_l1.pth']
+    required = ['python/python.exe', *WORKER_FILES, *MODULES, 'weights/manifest.json']
     for name in required:
         if not (source/name).is_file():
             raise ValueError('Missing runtime file: ' + name)
+    manifest = source/'weights/manifest.json'
+    if json.loads(manifest.read_bytes()) != json.loads((HERE/'weights-manifest.json').read_bytes()):
+        raise ValueError('Runtime does not match the release weights manifest')
+    validate(source/'weights', manifest)
     output.mkdir(parents=True, exist_ok=True)
     if (output/MANIFEST).exists() or any(output.glob(PART_PREFIX + '*')):
         raise ValueError('Output already contains runtime assets; use a fresh directory')
@@ -80,9 +85,9 @@ def package(source, output, tag, part_size=1024**3):
                 z.write(path, path.relative_to(source).as_posix())
     finally:
         archive.close_part()
-    data = dict(schema=1, runtime='thermal-pft-v1', tag=tag,
-                platform='windows-x64', backend='cuda128',
-                expandedBytes=expanded, fileCount=len(paths), parts=archive.parts)
+    data = {'schema': 1, 'runtime': RUNTIME_ID, 'tag': tag,
+                'platform': 'windows-x64', 'backend': 'cuda128',
+                'expandedBytes': expanded, 'fileCount': len(paths), 'parts': archive.parts}
     raw = (json.dumps(data, indent=2) + '\n').encode()
     (output/MANIFEST).write_bytes(raw)
     return hashlib.sha256(raw).hexdigest()

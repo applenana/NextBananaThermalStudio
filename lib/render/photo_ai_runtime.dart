@@ -15,18 +15,51 @@ class PhotoAiCudaCapability {
 }
 
 /// One shared, sequential local worker for galleries and live display. No network service.
-/// Interpreter and weights live in per-user storage or a legacy portable bundle.
+/// Interpreter and weights live in per-user storage or a compatible portable bundle.
 class PhotoAiRuntime {
   static final shared = PhotoAiRuntime();
   static final revision = ValueNotifier<int>(0);
 
   static String get managedRoot =>
-      '${Platform.environment['LOCALAPPDATA'] ?? File(Platform.resolvedExecutable).parent.path}/BananaThermalStudio/ai/photo_ai_v1';
+      '${Platform.environment['LOCALAPPDATA'] ?? File(Platform.resolvedExecutable).parent.path}/BananaThermalStudio/ai/photo_ai_v2';
+
+  static const runtimeId = 'thermal-sr-v2';
+  static const requiredFiles = [
+    'python/python.exe',
+    'runtime_files.py',
+    'engine.py',
+    'worker.py',
+    'check_runtime.py',
+    'thermal_sr.py',
+    'deep_sr.py',
+    'mix4.py',
+    'refined_sr.py',
+    'spatial_sr.py',
+    'stripe.py',
+    'correction.py',
+    'calibrated_sr.py',
+  ];
+  static const weightFiles = [
+    'calibrate.pth',
+    'trace.pth',
+    'contacts.pth',
+    'still.pth',
+    'field.pth',
+    'peaks.pth',
+    'guard.pth',
+    'grating.pth',
+    'periodic.pth',
+    'spatial.pth',
+    'stripe.pth',
+    'gate.pth',
+    'correct.pth',
+  ];
 
   static bool completeAt(String directory) {
     try {
-      if (!File('$directory/python/python.exe').existsSync() ||
-          !File('$directory/worker.py').existsSync()) {
+      if (!requiredFiles.every(
+        (name) => File('$directory/$name').existsSync(),
+      )) {
         return false;
       }
       final manifest =
@@ -34,10 +67,19 @@ class PhotoAiRuntime {
                 File('$directory/weights/manifest.json').readAsStringSync(),
               )
               as Map;
-      return PhotoAiModel.windowsModels.every((model) {
-        final name = manifest[model.id]?['file'];
-        return name is String && File('$directory/weights/$name').existsSync();
-      });
+      final models = manifest['models'];
+      final weights = manifest['weights'];
+      return manifest['runtime'] == runtimeId &&
+          models is List &&
+          models.length == PhotoAiModel.windowsModels.length &&
+          PhotoAiModel.windowsModels.every((m) => models.contains(m.id)) &&
+          weights is Map &&
+          weights.length == weightFiles.length &&
+          weightFiles.every(
+            (name) =>
+                weights[name] is String &&
+                File('$directory/weights/$name').existsSync(),
+          );
     } catch (_) {
       return false;
     }
@@ -64,10 +106,10 @@ class PhotoAiRuntime {
   Future<PhotoAiCudaCapability> _probeCuda() async {
     Process? process;
     try {
-      if (!available(PhotoAiModel.pftTv)) {
+      if (!available(PhotoAiModel.calibratedLive)) {
         return cudaCapability = const PhotoAiCudaCapability(
           false,
-          '未安装 Thermal-PFT Windows 扩展包',
+          '未安装 热像超分 v2 Windows 扩展包',
         );
       }
       process = await Process.start('$root/python/python.exe', [
@@ -102,25 +144,10 @@ class PhotoAiRuntime {
       (completeAt(managedRoot)
           ? managedRoot
           : '${File(Platform.resolvedExecutable).parent.path}/photo_ai');
-  static bool get installed =>
-      Platform.isWindows &&
-      File('$root/python/python.exe').existsSync() &&
-      File('$root/worker.py').existsSync() &&
-      File('$root/weights/manifest.json').existsSync();
+  static bool get installed => Platform.isWindows && completeAt(root);
 
-  static bool available(PhotoAiModel model) {
-    if (model == PhotoAiModel.mobile3x) return MobileAiSettings.supported;
-    if (!installed) return false;
-    try {
-      final manifest =
-          jsonDecode(File('$root/weights/manifest.json').readAsStringSync())
-              as Map;
-      final name = manifest[model.id]?['file'];
-      return name is String && File('$root/weights/$name').existsSync();
-    } catch (_) {
-      return false;
-    }
-  }
+  static bool available(PhotoAiModel model) =>
+      model == PhotoAiModel.mobile3x ? MobileAiSettings.supported : installed;
 
   Future<Float32List> infer(
     PhotoAiModel model,
@@ -180,7 +207,7 @@ class PhotoAiRuntime {
     PhotoAiProgressCallback? onProgress,
   ) async {
     _idle?.cancel();
-    if (!available(model)) {
+    if (_process == null && !available(model)) {
       throw StateError('未安装此热像模型运行包；请安装 photo_ai Windows 扩展包');
     }
     if (!model.supports(w, h, model.scales.first) ||

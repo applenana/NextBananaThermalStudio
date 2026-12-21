@@ -1,10 +1,23 @@
 {
-  "pft_l1": {
-    "sha256": "05fad60547a01a86a87aacc85a13a5cbf9e8712579b822853f77a6959762136b",
-    "file": "pft_l1.pth"
-  },
-  "pft_tv": {
-    "sha256": "c7c09d79f6dd46c82389999bb3f8b828470f4b3267aabd3181d0f5c6e0a4c5d8",
-    "file": "pft_tv.pth"
+  "runtime": "thermal-sr-v2",
+  "models": [
+    "calibrated_live",
+    "calibrated",
+    "inspect"
+  ],
+  "weights": {
+    "calibrate.pth": "95fb6adbe1f8e37dd37653be68dd50b19cd2cf59cdc4e8a30174cc9fbb015019",
+    "trace.pth": "3c40137794fd1239ba025b6059bc67337ab74fa51eba76e567c458bf8037508f",
+    "contacts.pth": "b5c15dde181751e157940d66c66390c6c7c3d198c7e9b563b572b24850f328b2",
+    "still.pth": "6820f176ffd545e5419fa70fb6bba4464df49a5d1c31059b7e6b4ff8aff8bda4",
+    "field.pth": "dd28cbe6579784975bc53b0da90ab928e840b2c5b2cf6d616be1ff1300976264",
+    "peaks.pth": "183f6c7f7bc33cf670502f9b559c6404d53c965f392421afa02c024729ad27d8",
+    "guard.pth": "0541d55ae502b534131444254183f2961ba6d854654832e00650b54949bab389",
+    "grating.pth": "7de8ef238cceb80c8a53e2601c6e32b8cc847f204aeb1b1496ec28b50c2eed1b",
+    "periodic.pth": "23ed55d42c2d3c3b550b38ddd5d9ac40cd4cfa5a3a4b126cb48dca9dfead132c",
+    "spatial.pth": "44cc697b6221401ec04ce52065a6d83cede8238c5fa0e5be1d797ae04b301fd6",
+    "stripe.pth": "0eb6c4c2604939b3581cfaa94a4fd5d3f87c1d3663f96082dfb7511367dcd3a1",
+    "gate.pth": "cd34a4175130ef106727384ea48e59e4e3ff206e6a5ff83a6bad60f171f543ab",
+    "correct.pth": "e6ad8c1fb525a7fdf7a0514cb099944badb51261e2d09ec52718cd10b239a487"
   }
 }

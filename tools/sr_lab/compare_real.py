@@ -67,7 +67,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    from engine import Engine
+    from legacy_pft import Engine
 
     engine = Engine("build/thermal-models/weights", "cuda")
     inputs = list(cases(args.folder)) + list(holdout()) + list(validation())

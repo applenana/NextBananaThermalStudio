@@ -4,16 +4,23 @@ import torch
 from mix4 import Mix
 from refined_sr import RefinedSR
 from stripe import Stripe
-from thermal_sr import ThermalSR, extended
+from thermal_sr import WEIGHTS, ThermalSR, extended
 from torch.nn import functional as F
-from upscale import WEIGHTS
 
 
 class SpatialSR(RefinedSR):
     modes = ("precision", "inspect")
 
-    def __init__(self, device="cpu", weights=WEIGHTS):
-        super().__init__(WEIGHTS, device, spots=None, mixer=None, clear=None, wide=None)
+    def __init__(self, device="cpu", weights=WEIGHTS, *, base_weights=WEIGHTS):
+        super().__init__(
+            base_weights,
+            device,
+            base_weights=base_weights,
+            spots=None,
+            mixer=None,
+            clear=None,
+            wide=None,
+        )
 
         def load(net, name):
             net.load_state_dict(

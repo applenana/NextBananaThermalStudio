@@ -97,7 +97,9 @@ def main():
     legacy = args.legacy
     if legacy:
         sys.path.insert(0, str(root / "old/tools/photo_ai"))
-    from engine import Engine
+        from engine import Engine
+    else:
+        from legacy_pft import Engine
 
     engine = Engine("build/thermal-models/weights", "cuda")
     print(torch.cuda.get_device_name())

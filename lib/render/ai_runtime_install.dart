@@ -42,7 +42,7 @@ class AiRuntimePackage {
     }
     final json = jsonDecode(utf8.decode(bytes)) as Map;
     if (json['schema'] != 1 ||
-        json['runtime'] != 'thermal-pft-v1' ||
+        json['runtime'] != PhotoAiRuntime.runtimeId ||
         json['platform'] != 'windows-x64' ||
         json['backend'] != 'cuda128' ||
         json['tag'] != tag ||

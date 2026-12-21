@@ -64,10 +64,10 @@ class AdapterTests(unittest.TestCase):
         engine.device = torch.device('cuda')
         engine.fallback_reason = None
         engine.model = object()
-        engine.model_id = 'pft_l1'
+        engine.model_id = 'calibrated_live'
         engine._infer = Mock(side_effect=[torch.cuda.OutOfMemoryError('CUDA out of memory'), ('ok', {})])
         events = []
-        self.assertEqual(engine.infer('pft_l1', source, events.append), ('ok', {}))
+        self.assertEqual(engine.infer('calibrated_live', source, events.append), ('ok', {}))
         self.assertEqual(engine.device.type, 'cpu')
         self.assertIsNone(engine.model)
         self.assertEqual(events[0]['stage'], 'fallback')
@@ -75,30 +75,24 @@ class AdapterTests(unittest.TestCase):
         engine.device = torch.device('cuda')
         engine._infer = Mock(side_effect=RuntimeError('shape mismatch'))
         with self.assertRaisesRegex(RuntimeError, 'shape mismatch'):
-            engine.infer('pft_l1', source)
+            engine.infer('calibrated_live', source)
         self.assertEqual(engine._infer.call_count, 1)
 
-    def test_blocks_report_completed_work_and_remove_hooks(self):
+    def test_single_channel_progress_and_small_crop(self):
         import numpy as np
         from engine import Engine
-        class TinyModel(torch.nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.layers = torch.nn.ModuleList([torch.nn.Identity(), torch.nn.Identity()])
-            def forward(self, x):
-                for layer in self.layers:
-                    x = layer(x)
-                return torch.nn.functional.interpolate(x, scale_factor=3)
-        model = TinyModel()
+        model = Mock(side_effect=lambda x, mode: x.repeat(3, 0).repeat(3, 1))
         engine = Engine.__new__(Engine)
         engine.device = torch.device('cpu')
         engine.fallback_reason = None
         engine.load = Mock(return_value=model)
         events = []
-        output, meta = engine.infer('pft_l1', np.zeros((3, 3), dtype=np.float32), events.append)
-        self.assertEqual(output.shape, (9, 9))
-        self.assertEqual([e['completed'] for e in events if e['stage'] == 'blocks'], [0, 1, 2])
-        self.assertTrue(all(not layer._forward_hooks for layer in model.layers))
+        source = np.eye(3, dtype=np.float32)
+        output, _ = engine.infer('inspect', source, events.append)
+        self.assertEqual(model.call_args.args[0].shape, (8, 8))
+        self.assertEqual(model.call_args.args[1], 'inspect')
+        np.testing.assert_array_equal(output, source.repeat(3, 0).repeat(3, 1))
+        self.assertEqual([e['completed'] for e in events if e['stage'] == 'inference'], [0, 1])
 
     def test_sparse_forward_matches_explicit_selected_products(self):
         torch.manual_seed(12)
@@ -116,8 +110,9 @@ class AdapterTests(unittest.TestCase):
         import numpy as np
         from engine import Engine
         engine = Engine.__new__(Engine)
-        for model, source in [('unknown', np.zeros((3, 3))), ('pbvs', np.zeros((129, 3))),
-                              ('pft_l1', np.full((2, 2), np.nan))]:
+        for model, source in [('unknown', np.zeros((3, 3))), ('pft_tv', np.zeros((129, 3))),
+                              ('calibrated', np.zeros((342, 3))),
+                              ('calibrated_live', np.full((2, 2), np.nan))]:
             with self.assertRaises(ValueError):
                 engine.infer(model, source)
 

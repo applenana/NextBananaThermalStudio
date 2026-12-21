@@ -29,12 +29,15 @@ jobs:
       - name: Pub get
         run: flutter pub get
 
-      - name: Setup Python for Thermal-PFT runtime
+      - name: Setup Python for thermal SR
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
-      - name: Prepare Thermal-PFT Windows runtime
+      - name: Verify trained thermal SR checkpoints
+        run: python tools/photo_ai/runtime_files.py
+
+      - name: Prepare Calibrated and Inspect Windows runtime
         if: startsWith(github.ref, 'refs/tags/v')
         run: python tools/photo_ai/prepare_runtime.py --backend cuda --output build/photo-ai-runtime
 
@@ -52,7 +55,7 @@ jobs:
         run: |
           python -m unittest discover -s tools/photo_ai -p test_package_runtime.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test --no-pub test/ai_runtime_install_test.dart test/ai_runtime_install_ui_test.dart
+          flutter test --no-pub test/ai_runtime_install_test.dart test/ai_runtime_install_ui_test.dart test/ai_super_resolution_test.dart test/realtime_ai_session_test.dart
 
       - name: Check public branding
         run: python tools/check_public_branding.py
@@ -435,7 +438,7 @@ jobs:
             echo "- **Windows 安装版**: \`BananaThermal-windows-x64-setup.exe\` — 推荐，支持覆盖升级"
             echo "- **Windows 便携版**: \`BananaThermal-windows-x64.zip\` — 解压后运行 \`banana_thermal.exe\`"
             echo "- **Android**: \`BananaThermal-android.apk\` — universal apk, 三 ABI 通用"
-            echo "- **Windows AI 超分**: 在应用内点击‘安装 AI 运行包’按需下载，支持 CUDA / CPU；无需手工下载或合并分卷。"
+            echo "- **Windows AI 超分**: 新增 Calibrated 实时、精细和 Inspect 细节三种 3× 模式，支持 CUDA / CPU。旧版 PFT 用户也需在应用内点击‘安装 AI 运行包’下载新版。"
             if [ -n "$PREV" ]; then
               echo
               echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...${CURR}"

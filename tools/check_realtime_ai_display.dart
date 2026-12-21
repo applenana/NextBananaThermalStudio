@@ -7,13 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:banana_thermal/render/ai_super_resolution.dart';
 import 'package:banana_thermal/render/photo_ai_runtime.dart';
+import 'package:banana_thermal/render/photo_ai_model.dart';
 import 'package:banana_thermal/render/realtime_ai_session.dart';
 import 'package:banana_thermal/render/render_params.dart';
 import 'package:banana_thermal/render/render_pipeline.dart';
 
 void main() {
   test(
-    'real PFT live output reaches display at native 3x',
+    'real Calibrated live output reaches display at native 3x',
     () async {
       final path = Platform.environment['THERMAL_SR_SAMPLE']!;
       final values = (await File(path).readAsLines())
@@ -22,6 +23,7 @@ void main() {
           .map((line) => double.parse(line.split(',')[2]))
           .toList();
       final input = PhotoRenderInput(
+        aiModel: PhotoAiModel.realtimeDefault,
         temperatures: Float32List.fromList(values),
         width: 120,
         height: 90,
@@ -55,6 +57,7 @@ void main() {
       for (var frame = 0; frame < 23; frame++) {
         latest = Completer<RenderedFrame>();
         final frameInput = PhotoRenderInput(
+          aiModel: PhotoAiModel.realtimeDefault,
           temperatures: Float32List.fromList(
             values.map((value) => value + frame * 0.001).toList(),
           ),
@@ -108,7 +111,7 @@ void main() {
       );
       img.drawString(
         comparison,
-        'PFT TV native 3x / linear screen scaling',
+        'Calibrated Live native 3x / linear screen scaling',
         font: img.arial14,
         x: 732,
         y: 10,
@@ -142,7 +145,7 @@ void main() {
         '${directory.path}/ordinary3x.png',
       ).writeAsBytes(img.encodePng(image(ordinary3x)));
       await File(
-        '${directory.path}/pft3x.png',
+        '${directory.path}/live3x.png',
       ).writeAsBytes(img.encodePng(image(enhanced)));
       await File('${directory.path}/results.json').writeAsString(
         const JsonEncoder.withIndent('  ').convert({

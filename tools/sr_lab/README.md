@@ -4,11 +4,11 @@
 
 独立命令行工具默认使用 [Resolve 保真融合模型](REFINED_SR.md)。看电路板引脚可选 `--mode board`，高噪声下的细弱断线可对照 `--mode fine`。需要更快的推理或处理拖影时，仍可选[第三轮 Deep、Focus、Motion](DEEP_SR.md)。[第二轮模型](REAL_SR.md)可用 `--mode auto` 和 `--mode crisp`，下文保留首轮对照。
 
-首轮推荐 **细节 CNN 加回投**（`projected`）。它在实拍小亮点和暗部噪声间的取舍较好，也适合低延迟显示。已有模型中优先试 PFT L1，尤其是输入干净、在意结构相似度的照片。高噪声时可试降噪 CNN（`local`），代价是低对比纹理容易被抹平。此目录是独立实验，应用的默认模型与测温、报警、录像均未改动。
+首轮推荐 **细节 CNN 加回投**（`projected`）。它在实拍小亮点和暗部噪声间的取舍较好，也适合低延迟显示。已有模型中优先试 PFT L1，尤其是输入干净、在意结构相似度的照片。高噪声时可试降噪 CNN（`local`），代价是低对比纹理容易被抹平。这里保留首轮实验记录。当前 Windows 应用使用[自训模型和 v2 运行包](../photo_ai/MODELS.md)。
 
 ## 为什么看起来更糊
 
-[显示链路](../../lib/render/ai_super_resolution.dart)在原分辨率上调用[渲染管线](../../lib/render/render_pipeline.dart)，先在摄氏度空间执行双边滤波，再送归一化灰度给模型。默认空间和温度标准差都为 1.5，实时 AI 快捷预设为 0.79 和 0.50。实验固定每帧原始温度范围，只改变滤波和模型，便于隔离影响。应用自动色阶会按插值结果取范围，实际画面可能略有差异。
+旧版 PFT [显示链路](../../lib/render/ai_super_resolution.dart)在原分辨率上调用[渲染管线](../../lib/render/render_pipeline.dart)，先在摄氏度空间执行双边滤波，再送归一化灰度给模型。默认空间和温度标准差都为 1.5，实时 AI 快捷预设为 0.79 和 0.50。实验固定每帧原始温度范围，只改变滤波和模型，便于隔离影响。应用自动色阶会按插值结果取范围，实际画面可能略有差异。
 
 10 帧实拍的 PFT TV 输出缩回原尺寸后，相对原图的平均绝对误差从不滤波的 1.34 灰阶，增加到快捷预设的 2.29 和默认滤波的 3.93（满量程 255）。双三次对应 1.20、2.71、3.92。这个指标包含降噪带来的偏差，不单独代表质量。查看 `00000002` 右上方一组亮点，默认滤波已明显削弱对比度。查看 `0000000A` 手指间的暗区，直接输入 PFT TV 又会放大噪声、产生斜网纹。
 
@@ -56,7 +56,7 @@ python tools/sr_lab/upscale.py "<原始帧.temperature.csv>" result.png --mode p
 python -m unittest discover -s tools/sr_lab
 ```
 
-完整对照需要 CUDA 和 `build/thermal-models/weights` 下的 [PFT 权重及 manifest.json](../photo_ai/weights-manifest.json)。新数据集请使用干净的 build/srlab 目录，避免混入旧结果。
+完整对照需要 CUDA 和 `build/thermal-models/weights` 下的 [PFT 权重及 manifest.json](pft-manifest.json)。新数据集请使用干净的 build/srlab 目录，避免混入旧结果。
 
 ```powershell
 python tools/sr_lab/get_ir.py

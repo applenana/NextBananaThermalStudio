@@ -196,23 +196,19 @@ install(CODE [[
 ]] COMPONENT Runtime)
 set(PHOTO_AI_RUNTIME "${CMAKE_CURRENT_SOURCE_DIR}/../build/photo-ai-runtime" CACHE PATH "Prepared optional photo AI runtime")
 option(BUNDLE_PHOTO_AI_RUNTIME "Include the large AI runtime in a local bundle" OFF)
-if(BUNDLE_PHOTO_AI_RUNTIME AND EXISTS "${PHOTO_AI_RUNTIME}/python/python.exe" AND EXISTS "${PHOTO_AI_RUNTIME}/weights/manifest.json")
+if(BUNDLE_PHOTO_AI_RUNTIME)
+  # Keep the portable bundle consistent with the separately published runtime.
+  # Never overwrite an older bundle's manifest with an unrelated set of hashes.
+  foreach(required IN ITEMS python/python.exe runtime_files.py calibrated_sr.py weights/manifest.json)
+    if(NOT EXISTS "${PHOTO_AI_RUNTIME}/${required}")
+      message(FATAL_ERROR "Missing ${required}. Prepare a fresh v2 bundle with tools/photo_ai/prepare_runtime.py and set PHOTO_AI_RUNTIME.")
+    endif()
+  endforeach()
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../tools/photo_ai/weights-manifest.json" expected_models)
+  file(READ "${PHOTO_AI_RUNTIME}/weights/manifest.json" prepared_models)
+  if(NOT prepared_models STREQUAL expected_models)
+    message(FATAL_ERROR "Stale thermal SR runtime. Run tools/photo_ai/prepare_runtime.py again.")
+  endif()
   install(DIRECTORY "${PHOTO_AI_RUNTIME}/" DESTINATION "${CMAKE_INSTALL_PREFIX}/photo_ai"
-    COMPONENT Runtime PATTERN "__pycache__" EXCLUDE
-    PATTERN "pbvs.pth" EXCLUDE PATTERN "swinfu_robust03.pth" EXCLUDE
-    PATTERN "drct.py" EXCLUDE PATTERN "swinfu.py" EXCLUDE
-    PATTERN "DRCT-LICENSE.txt" EXCLUDE PATTERN "SwinFuSR-LICENSE.txt" EXCLUDE)
-  install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../tools/photo_ai/weights-manifest.json"
-    DESTINATION "${CMAKE_INSTALL_PREFIX}/photo_ai/weights" RENAME "manifest.json"
-    COMPONENT Runtime)
-  # Runtime bundles provide the interpreter/dependencies/weights; ship the
-  # current tracked adapters even when that bundle predates a performance fix.
-  install(FILES
-    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/photo_ai/engine.py"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/photo_ai/worker.py"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/photo_ai/MODELS.md"
-    DESTINATION "${CMAKE_INSTALL_PREFIX}/photo_ai" COMPONENT Runtime)
-  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../tools/photo_ai/vendor/"
-    DESTINATION "${CMAKE_INSTALL_PREFIX}/photo_ai/vendor" COMPONENT Runtime
-    PATTERN "__pycache__" EXCLUDE)
+    COMPONENT Runtime PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
 endif()

@@ -1,4 +1,4 @@
-> 历史研究记录：当前应用仅保留 Thermal-PFT L1 / TV 3×。ESPCN、DRCT/PBVS、SwinFuSR 已移除。当前用法见 tools/photo_ai/MODELS.md。
+> 历史研究记录：Windows 已切换至自训 Calibrated 和 Inspect 3×。ESPCN、DRCT/PBVS、SwinFuSR 已移除。当前用法见 tools/photo_ai/MODELS.md。
 
 # 热像专用超分模型调研
 

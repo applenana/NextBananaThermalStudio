@@ -4,9 +4,8 @@ import numpy as np
 import torch
 from deep_sr import strength
 from mix4 import Mix
-from thermal_sr import Degradation, ThermalSR, extended
+from thermal_sr import WEIGHTS, Degradation, ThermalSR, extended
 from torch.nn import functional as F
-from upscale import WEIGHTS
 
 
 class RefinedSR:
@@ -20,6 +19,8 @@ class RefinedSR:
         clear="clear",
         mixer="mixer",
         board="contacts",
+        *,
+        base_weights=WEIGHTS,
     ):
         self.device = device
         self.half = torch.device(device).type == "cuda"
@@ -32,7 +33,7 @@ class RefinedSR:
             )
             return model.eval().to(device, memory_format=torch.channels_last)
 
-        self.estimator = load(Degradation(), "calibrate", WEIGHTS)
+        self.estimator = load(Degradation(), "calibrate", base_weights)
         self.clear = load(extended(), clear) if clear else None
         self.mixer = load(Mix(), mixer) if mixer else None
         self.board = load(ThermalSR(12), board) if board else None
@@ -40,8 +41,14 @@ class RefinedSR:
         self.trace = load(extended(), trace) if trace else None
         self.wide = load(extended(), wide) if wide else None
 
+    single_view = False
+
     def predict(self, a, model, s, n, radius=45):
-        b = torch.cat([a, a.flip(-1), a.flip(-2), a.flip((-1, -2))])
+        b = (
+            a
+            if self.single_view
+            else torch.cat([a, a.flip(-1), a.flip(-2), a.flip((-1, -2))])
+        )
         # Pad with a reflected strip, then extend it to the network radius.
         pad = min(16, min(a.shape[-2:]) - 1)
         b = F.pad(b, (pad,) * 4, "reflect")
@@ -49,6 +56,8 @@ class RefinedSR:
         c = 3 * radius
         with torch.autocast("cuda", dtype=torch.float16, enabled=self.half):
             y = model(b, b.new_tensor(s), b.new_tensor(n))[..., c:-c, c:-c].float()
+        if self.single_view:
+            return y[0, 0]
         return (y[0] + y[1].flip(-1) + y[2].flip(-2) + y[3].flip((-1, -2)))[0] * 0.25
 
     def input(self, x):

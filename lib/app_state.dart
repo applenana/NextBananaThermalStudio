@@ -239,8 +239,22 @@ class AppState extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  PhotoAiModel _realtimeAiModel = PhotoAiModel.realtimeDefault;
+  PhotoAiModel get realtimeAiModel => _realtimeAiModel;
+
+  void setRealtimeAiModel(PhotoAiModel model) {
+    if (_realtimeAiModel == model ||
+        !PhotoAiModel.platformModels.contains(model)) {
+      return;
+    }
+    _realtimeAiModel = model;
+    realtimeAi.clear();
+    _submitRealtimeAi();
+    notifyListeners();
+  }
+
   void setRealtimeAiEnabled(bool enabled) {
-    if (enabled && !PhotoAiRuntime.available(PhotoAiModel.platformDefault)) {
+    if (enabled && !PhotoAiRuntime.available(_realtimeAiModel)) {
       return;
     }
     realtimeAi.setEnabled(enabled);
@@ -256,15 +270,14 @@ class AppState extends ChangeNotifier {
   void applyRealtimeAiPreset() {
     if (status != ConnectionStatus.connected ||
         PhotoAiRuntime.shared.cudaCapability?.available != true ||
-        !PhotoAiRuntime.available(PhotoAiModel.pftTv)) {
+        !PhotoAiRuntime.available(PhotoAiModel.calibratedLive)) {
       return;
     }
+    _realtimeAiModel = PhotoAiModel.calibratedLive;
     renderParams = renderParams.copyWith(
       upsampleScale: 2,
       upsampleMethod: UpsampleMethod.bicubic,
-      bilateralEnabled: true,
-      bilateralSigmaSpatial: 0.79,
-      bilateralSigmaIntensity: 0.50,
+      bilateralEnabled: false,
     );
     kalmanScalarEnabled = true;
     kalmanPixelEnabled = false;
@@ -288,7 +301,7 @@ class AppState extends ChangeNotifier {
     realtimeAi.submit(
       PhotoRenderInput(
         temperatures: frame,
-        aiModel: PhotoAiModel.platformDefault,
+        aiModel: _realtimeAiModel,
         backend: MobileAiSettings.preferred.value,
         width: thermalWidth,
         height: thermalHeight,

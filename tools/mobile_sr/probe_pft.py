@@ -7,7 +7,8 @@ import torch
 from torch import nn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "photo_ai"))
-from engine import Engine
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sr_lab"))
+from legacy_pft import Engine
 
 
 class FixedTV(nn.Module):

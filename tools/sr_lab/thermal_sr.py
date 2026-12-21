@@ -1,10 +1,13 @@
 """Noise and blur conditioned residual SR for normalized thermal display data."""
 
-import cv2
+from pathlib import Path
+
 import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+WEIGHTS = Path(__file__).resolve().parent / "weights"
 
 
 class Residual(nn.Module):
@@ -99,6 +102,8 @@ class AdaptiveSR:
 
     @torch.inference_mode()
     def __call__(self, x, mode="auto"):
+        import cv2
+
         if (
             x.ndim != 2
             or min(x.shape) < 8

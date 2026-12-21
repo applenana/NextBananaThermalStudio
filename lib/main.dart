@@ -1,6 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart'
-    show LicenseRegistry, LicenseEntryWithLineBreaks;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -308,11 +306,6 @@ Future<void> resetAllSettings() async {
 }
 
 void main() async {
-  LicenseRegistry.addLicense(() async* {
-    yield LicenseEntryWithLineBreaks([
-      'Thermal-PFT',
-    ], await rootBundle.loadString('assets/licenses/thermal_pft.txt'));
-  });
   WidgetsFlutterBinding.ensureInitialized();
   _installGlobalErrorLogging();
   try {

@@ -3,9 +3,8 @@
 import torch
 from correction import Correction
 from spatial_sr import SpatialSR
-from thermal_sr import Degradation
+from thermal_sr import WEIGHTS, Degradation
 from torch.nn import functional as F
-from upscale import WEIGHTS
 
 
 def classifier():
@@ -17,8 +16,8 @@ def classifier():
 class CalibratedSR(SpatialSR):
     modes = ("calibrated",)
 
-    def __init__(self, device="cpu", weights=WEIGHTS):
-        super().__init__(device)
+    def __init__(self, device="cpu", weights=WEIGHTS, *, base_weights=WEIGHTS):
+        super().__init__(device, base_weights, base_weights=base_weights)
 
         def load(model, name):
             model.load_state_dict(
@@ -34,6 +33,8 @@ class CalibratedSR(SpatialSR):
     def refine(self, a, y, s, n):
         def views(z, pad):
             z = F.pad(z, (pad,) * 4, "reflect")
+            if self.single_view:
+                return z
             return torch.cat([z, z.flip(2), z.flip(3), z.flip((2, 3))])
 
         pad = min(12, min(a.shape[-2:]) - 1)
@@ -42,6 +43,8 @@ class CalibratedSR(SpatialSR):
             v = self.correction(
                 views(a, pad), views(y[None, None], c), a.new_tensor(s), a.new_tensor(n)
             )[:, 0, c:-c, c:-c]
+        if self.single_view:
+            return v[0]
         return (v[0] + v[1].flip(0) + v[2].flip(1) + v[3].flip((0, 1))) * 0.25
 
     def input(self, x):
@@ -63,3 +66,9 @@ class CalibratedSR(SpatialSR):
     def reconstruct(self, a, s, n, trust, mode):
         out = super().reconstruct(a, s, n, trust, "precision").clamp(0, 1)
         return self.refine(a, out, s * trust, n * trust)
+
+
+class LiveSR(CalibratedSR):
+    """Tiny1B preview path: omit flip averaging in prediction and correction."""
+
+    single_view = True

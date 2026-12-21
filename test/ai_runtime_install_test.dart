@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:banana_thermal/render/ai_runtime_install.dart';
 import 'package:banana_thermal/render/photo_ai_runtime.dart';
+import 'package:banana_thermal/render/photo_ai_model.dart';
 
 void main() {
   const gib = 1024 * 1024 * 1024;
@@ -24,15 +25,16 @@ void main() {
     temp = await Directory.systemTemp.createTemp('ai-installer-test-');
     final archive = Archive();
     final files = <String, List<int>>{
-      'python/python.exe': [1, 2, 3],
-      'worker.py': utf8.encode('# worker'),
-      'check_runtime.py': utf8.encode('# probe'),
-      'weights/pft_l1.pth': [1],
-      'weights/pft_tv.pth': [2],
+      for (final name in PhotoAiRuntime.requiredFiles) name: [1, 2, 3],
+      for (final name in PhotoAiRuntime.weightFiles) 'weights/$name': [1],
       'weights/manifest.json': utf8.encode(
         jsonEncode({
-          'pft_l1': {'file': 'pft_l1.pth'},
-          'pft_tv': {'file': 'pft_tv.pth'},
+          'runtime': PhotoAiRuntime.runtimeId,
+          'models': PhotoAiModel.windowsModels.map((m) => m.id).toList(),
+          'weights': {
+            for (final name in PhotoAiRuntime.weightFiles)
+              name: sha256.convert([1]).toString(),
+          },
         }),
       ),
     };
@@ -48,7 +50,7 @@ void main() {
     requests = {};
     final meta = <String, Object>{
       'schema': 1,
-      'runtime': 'thermal-pft-v1',
+      'runtime': PhotoAiRuntime.runtimeId,
       'platform': 'windows-x64',
       'backend': 'cuda128',
       'tag': 'v0.5.6.2',
@@ -90,7 +92,7 @@ void main() {
     probeFails = false;
     probes = 0;
     installer = AiRuntimeInstaller.forTesting(
-      rootPath: p.join(temp.path, 'photo_ai_v1'),
+      rootPath: p.join(temp.path, 'photo_ai_v2'),
       version: '0.5.6.2',
       digest: digest,
       environment: () async =>
@@ -112,6 +114,31 @@ void main() {
     await temp.delete(recursive: true);
   });
 
+  test('legacy runtime is rejected even with a valid manifest digest', () {
+    final data = jsonDecode(utf8.decode(manifest)) as Map;
+    data['runtime'] = 'thermal-pft-v1';
+    final old = utf8.encode(jsonEncode(data));
+    expect(
+      () => AiRuntimePackage.parse(
+        old,
+        sha256.convert(old).toString(),
+        'v0.5.6.2',
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test(
+    'incomplete ensemble is unavailable after removal of one checkpoint',
+    () async {
+      await installer.check();
+      expect(await installer.install(), isTrue);
+      final root = p.join(temp.path, 'photo_ai_v2');
+      await File(p.join(root, 'weights', 'gate.pth')).delete();
+      expect(PhotoAiRuntime.completeAt(root), isFalse);
+    },
+  );
+
   test(
     'metadata check never downloads executable parts; install verifies and activates',
     () async {
@@ -123,7 +150,7 @@ void main() {
       expect(await installer.install(), isTrue);
       expect(probes, 1);
       expect(
-        PhotoAiRuntime.completeAt(p.join(temp.path, 'photo_ai_v1')),
+        PhotoAiRuntime.completeAt(p.join(temp.path, 'photo_ai_v2')),
         isTrue,
       );
       expect(PhotoAiRuntime.revision.value, revision + 1);
@@ -137,7 +164,7 @@ void main() {
   test(
     'corrupted parts cannot execute or replace existing installation',
     () async {
-      final old = File(p.join(temp.path, 'photo_ai_v1', 'keep.txt'));
+      final old = File(p.join(temp.path, 'photo_ai_v2', 'keep.txt'));
       await old.parent.create(recursive: true);
       await old.writeAsString('previous');
       assets['photo-ai-windows-x64.zip.002'] = List.filled(
@@ -154,7 +181,7 @@ void main() {
   test(
     'failed smoke test preserves old install; retry reuses verified parts',
     () async {
-      final old = File(p.join(temp.path, 'photo_ai_v1', 'keep.txt'));
+      final old = File(p.join(temp.path, 'photo_ai_v2', 'keep.txt'));
       await old.parent.create(recursive: true);
       await old.writeAsString('previous');
       await installer.check();
@@ -266,11 +293,23 @@ void main() {
         await file.parent.create(recursive: true);
         await file.writeAsBytes(entry.content);
       }
-      await File(p.join(source.path, 'engine.py')).writeAsString('# engine');
+      // Exercise the release checks against real pinned checkpoints. Keep the
+      // Python interpreter stubbed so this test needs no torch installation.
+      await File(
+        'tools/photo_ai/MODELS.md',
+      ).copy(p.join(source.path, 'MODELS.md'));
+      await File(
+        'tools/photo_ai/weights-manifest.json',
+      ).copy(p.join(source.path, 'weights', 'manifest.json'));
+      for (final name in PhotoAiRuntime.weightFiles) {
+        await File(
+          'tools/sr_lab/weights/$name',
+        ).copy(p.join(source.path, 'weights', name));
+      }
       final out = p.join(temp.path, 'packed');
       final result = await Process.run('python', [
         '-c',
-        'import sys,zipfile; sys.path.insert(0,"tools/photo_ai"); from package_runtime import package; zipfile.ZIP64_LIMIT=0; print(package(sys.argv[1],sys.argv[2],"v0.5.6.2",part_size=200))',
+        'import sys,zipfile; sys.path.insert(0,"tools/photo_ai"); from package_runtime import package; zipfile.ZIP64_LIMIT=0; print(package(sys.argv[1],sys.argv[2],"v0.5.6.2",part_size=4*1024*1024))',
         source.path,
         out,
       ]);

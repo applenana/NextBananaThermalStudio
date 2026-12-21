@@ -6,6 +6,7 @@ import 'package:banana_thermal/render/realtime_ai_session.dart';
 import 'package:banana_thermal/render/render_params.dart';
 import 'package:banana_thermal/render/render_pipeline.dart';
 import 'package:banana_thermal/render/photo_ai_progress.dart';
+import 'package:banana_thermal/render/photo_ai_model.dart';
 
 PhotoRenderInput input(
   double offset, {
@@ -19,6 +20,33 @@ PhotoRenderInput input(
 );
 
 void main() {
+  test(
+    'switching live models discards an in-flight result for the same frame',
+    () async {
+      final jobs = <Completer<RenderedFrame>>[];
+      final session = RealtimeAiSession(
+        infer: (_, _) {
+          final job = Completer<RenderedFrame>();
+          jobs.add(job);
+          return job.future;
+        },
+      );
+      addTearDown(session.dispose);
+      final frame = input(0);
+      session.setEnabled(true);
+      session.submit(frame.withAiScale(3, model: PhotoAiModel.calibratedLive));
+      session.submit(frame.withAiScale(3, model: PhotoAiModel.inspect));
+      jobs.single.complete(frame.render(scale: 3));
+      await Future<void>.delayed(Duration.zero);
+      expect(session.enhancedFrame, isNull);
+      expect(jobs, hasLength(2));
+      final detail = frame.render(scale: 3);
+      jobs.last.complete(detail);
+      await Future<void>.delayed(Duration.zero);
+      expect(session.enhancedFrame, same(detail));
+    },
+  );
+
   test(
     'continuous frames start immediately and only the latest pending runs',
     () async {
